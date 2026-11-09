@@ -33,6 +33,9 @@ struct App: SwiftUI.App {
                 .environment(appModel)
                 .onAppear {
                     appModel.immersiveSpaceState = .open
+                    if appModel.previewModel == nil {
+                        appModel.previewModel = .init()
+                    }
                 }
                 .onDisappear {
                     appModel.immersiveSpaceState = .closed

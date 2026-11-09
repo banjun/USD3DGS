@@ -16,6 +16,17 @@ class AppModel {
     var usds: [USDFile] = []
     var errors: [(file: String, error: any Error)] = []
 
+#if os(visionOS)
+    // currently visionOS has a singleton PreviewModel
+    var previewModel: PreviewModel = .init()
+#endif
+
+    init() {
+        Task {
+            openURLs([Bundle.main.url(forResource: "strawberry-cc-danylyon-1500k-reduce0.03", withExtension: "usdc")!])
+        }
+    }
+
     func openURLs(_ urls: [URL]) {
         NSLog("%@", "openURLs: \(urls)")
         Task {

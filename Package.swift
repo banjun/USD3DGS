@@ -6,20 +6,21 @@ import PackageDescription
 let package = Package(
     name: "USD3DGS",
     platforms: [.visionOS(.v27), .macOS(.v27), .iOS(.v27)],
-    products: [
-        // Products define the executables and libraries a package produces, making them visible to other packages.
-        .library(
-            name: "USD3DGS",
-            targets: ["USD3DGS"]
-        ),
+    products: [.library(name: "USD3DGS", targets: ["USD3DGS"])],
+    dependencies: [
+        .package(url: "https://github.com/schwa/MetalCompilerPlugin", .upToNextMajor(from: "0.1.5")),
     ],
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
         // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "USD3DGS",
+            exclude: ["Renderer/PointCloudRenderer.metal"], // by MetalCompilerPlugin
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+            plugins: [
+                .plugin(name: "MetalCompilerPlugin", package: "MetalCompilerPlugin")
             ],
         ),
 

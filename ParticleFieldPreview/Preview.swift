@@ -3,6 +3,7 @@ import RealityKit
 
 struct Preview: View {
     @Environment(PreviewModel.self) private var previewModel
+    @GestureState private var gestureState: Transform?
     var body: some View {
         RealityView {previewModel.realityViewContent = $0}
             .onAppear {Task {await previewModel.didAppear()}}
@@ -13,7 +14,9 @@ struct Preview: View {
                 }
             }
 #if !os(visionOS)
-            .realityViewCameraControls(.orbit)
+//            .realityViewCameraControls(.orbit)
+            .gesture(previewModel.cameraControlGesture($gestureState))
+            .trackpadTwoFingerScroll(previewModel.twoFingerScrollGesture())
 #endif
     }
 }
