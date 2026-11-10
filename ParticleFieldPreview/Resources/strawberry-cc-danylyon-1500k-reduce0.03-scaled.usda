@@ -1,0 +1,16 @@
+#usda 1.0
+(
+    defaultPrim = "Wrapper"
+)
+
+def Xform "Wrapper"
+{
+    float3 xformOp:scale = (0.2, 0.2, 0.2)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+
+    def "Asset" (
+        prepend references = @./strawberry-cc-danylyon-1500k-reduce0.03.usdc@
+    )
+    {
+    }
+}

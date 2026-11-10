@@ -49,6 +49,52 @@ struct ContentView: View {
             appModel.openURLs(items.map(\.url))
             return true
         }, isTargeted: {isDropTargeted = $0})
+#if os(visionOS)
+        .ornament(attachmentAnchor: .scene(.top), contentAlignment: .bottom) {
+            @Bindable var previewModel = previewModel
+            HStack {
+                GroupBox {
+                    Toggle("RealityKit.3DGS", systemImage: "circle.dotted", isOn: $previewModel.renderingOptions.isRealityKit3DGSEnabled)
+                    Toggle("Compatible.3DGS", systemImage: "circle.dashed", isOn: $previewModel.renderingOptions.isCompatible3DGSEnabled)
+                    Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
+                }
+                Button("Open...", systemImage: "square.and.arrow.down") {
+                    isFileImporterPresented = true
+                }
+                ToggleImmersiveSpaceButton()
+            }
+            .toggleStyle(.switch)
+            .padding()
+            .padding(.horizontal)
+            .glassBackgroundEffect()
+        }
+#else
+        .toolbar {
+            ToolbarItem {
+                Toggle("RealityKit.3DGS", systemImage: "circle.dotted", isOn: $previewModel.renderingOptions.isRealityKit3DGSEnabled)
+            }
+            ToolbarItem {
+                Toggle("Compatible.3DGS", systemImage: "circle.dashed", isOn: $previewModel.renderingOptions.isCompatible3DGSEnabled)
+            }
+            ToolbarItem {
+                Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
+            }
+            ToolbarSpacer(.fixed)
+            ToolbarItem {
+                Button("Open", systemImage: "square.and.arrow.down") {
+#if !os(macOS)
+                    isInspectorPresented = false
+#endif
+                    isFileImporterPresented = true
+                }
+            }
+            ToolbarSpacer(.fixed)
+            ToolbarItem {
+                Button("Entities", systemImage: "slider.horizontal.3") {isInspectorPresented.toggle()}
+                    .buttonBorderShape(.circle)
+            }
+        }
+#endif
         .overlay {
             ConcentricRectangle().stroke(isDropTargeted ? Color.accentColor : .clear, lineWidth: 4)
         }
@@ -80,17 +126,6 @@ struct ContentView: View {
                 }
             }
 
-#if os(visionOS)
-            HStack {
-                Button("Open Files...") {
-                    isFileImporterPresented = true
-                }
-                .padding()
-                ToggleImmersiveSpaceButton()
-                    .padding()
-            }
-#endif
-
             if !appModel.errors.isEmpty {
                 VStack(alignment: .leading) {
                     Text("Load Errors").font(.caption)
@@ -107,36 +142,6 @@ struct ContentView: View {
             .environment(previewModel)
             .onChange(of: appModel.usds.map(\.url), initial: true) {
                 previewModel.usds = appModel.usds
-            }
-            .toolbar {
-#if os(visionOS)
-                let spacer = EmptyView()
-#else
-                let spacer = ToolbarSpacer(.fixed)
-#endif
-                ToolbarItem {
-                    Toggle("RealityKit.3DGS", systemImage: "circle.dotted", isOn: $previewModel.renderingOptions.isRealityKit3DGSEnabled)
-                }
-                ToolbarItem {
-                    Toggle("Compatible.3DGS", systemImage: "circle.dashed", isOn: $previewModel.renderingOptions.isCompatible3DGSEnabled)
-                }
-                ToolbarItem {
-                    Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
-                }
-                spacer
-                ToolbarItem {
-                    Button("Open", systemImage: "square.and.arrow.down") {
-#if !os(macOS)
-                        isInspectorPresented = false
-#endif
-                        isFileImporterPresented = true
-                    }
-                }
-                spacer
-                ToolbarItem {
-                    Button("Entities", systemImage: "slider.horizontal.3") {isInspectorPresented.toggle()}
-                        .buttonBorderShape(.circle)
-                }
             }
     }
 

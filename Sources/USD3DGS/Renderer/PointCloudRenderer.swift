@@ -2,7 +2,7 @@ import Foundation
 import Metal
 import Synchronization
 import RealityKit
-import CompositorServices
+//import CompositorServices
 import QuartzCore
 
 /// one of the simple renderers
@@ -211,7 +211,7 @@ import QuartzCore
                     var projectionFromView: (float4x4, float4x4)
                     var circleCount: UInt32
                     var circleSegments: UInt32 = 16
-                    var circleRadius: Float = 0.03
+                    var circleRadius: Float = 0.01
                 }
                 var vertexUniforms = VertexUniforms(
                     originFromModel: entity.originFromEntity,

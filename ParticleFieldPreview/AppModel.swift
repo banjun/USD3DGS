@@ -23,7 +23,7 @@ class AppModel {
 
     init() {
         Task {
-            openURLs([Bundle.main.url(forResource: "strawberry-cc-danylyon-1500k-reduce0.03", withExtension: "usdc")!])
+            openURLs([Bundle.main.url(forResource: "strawberry-cc-danylyon-1500k-reduce0.03-scaled", withExtension: "usda")!])
         }
     }
 

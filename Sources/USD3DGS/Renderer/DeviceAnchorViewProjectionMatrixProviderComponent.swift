@@ -1,6 +1,7 @@
 import RealityKit
 import ARKit
 
+#if os(visionOS) || os(macOS)
 public struct DeviceAnchorViewProjectionMatrixProviderComponent: Component {
     public var provider: (DeviceAnchor) -> RendererViewProjectionMatrix
     public static func visionOSSimulator(fakeIPD: Float = 0.064, fakeShiftY: Float = -0.026, fakeShiftZ: Float = -0.021) -> Self {
@@ -26,3 +27,4 @@ public struct DeviceAnchorViewProjectionMatrixProviderComponent: Component {
         })
     }
 }
+#endif

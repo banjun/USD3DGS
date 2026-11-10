@@ -16,6 +16,8 @@ struct Preview: View {
 #if !os(visionOS)
 //            .realityViewCameraControls(.orbit)
             .gesture(previewModel.cameraControlGesture($gestureState))
+#endif
+#if os(macOS)
             .trackpadTwoFingerScroll(previewModel.twoFingerScrollGesture())
 #endif
     }

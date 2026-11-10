@@ -4,10 +4,17 @@ import ARKit
 public struct CameraOrientationAlignedBillboardComponent: Component {
     // set either of camera / deviceAnchor
     public var camera: Entity?
+#if os(visionOS) || os(macOS)
     public var deviceAnchor: DeviceAnchor?
+#endif
 
     @MainActor public var originFromCamera: simd_float4x4? {
-        (camera?.isEnabledInHierarchy == true ? camera?.transformMatrix(relativeTo: nil) : nil) ?? deviceAnchor?.originFromAnchorTransform
+        let r = camera?.isEnabledInHierarchy == true ? camera?.transformMatrix(relativeTo: nil) : nil
+#if os(visionOS) || os(macOS)
+        return r ?? deviceAnchor?.originFromAnchorTransform
+#else
+        return r
+#endif
     }
     public init(camera: Entity? = nil) {
         self.camera = camera

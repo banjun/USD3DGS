@@ -14,6 +14,7 @@ public struct RendererViewProjectionMatrix: Sendable {
     }
 }
 
+#if os(visionOS) || os(macOS)
 import ARKit
 
 public final class DeviceAnchorViewProjectionMatrixProvider: RendererViewProjectionMatrix.Provider {
@@ -64,3 +65,4 @@ public extension DeviceAnchorViewProjectionMatrixProvider {
         }
     }
 }
+#endif

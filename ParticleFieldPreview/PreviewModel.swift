@@ -18,9 +18,9 @@ import Spatial
             realityViewContent.add(root)
 
             // on macOS, a PerspectiveCameraComponent entity in the scene is manipulable by realityViewCameraControls, and also is used as camera for RealityView rendering. (note that multiple PerspectiveCameraComponent in a scene cause problems). on visionOS, it doesn't affect for RealityView.
-            mainCamera.transform = .init(translation: [0, 1, 5])
-            mainCamera.components.set(DeviceAnchorFollowingComponent())
+            mainCamera.transform = .init(translation: [0, 1, 2])
 #if os(visionOS)
+            mainCamera.components.set(DeviceAnchorFollowingComponent())
             DeviceAnchorFollowingUpdateSystem.registerSystem()
 #endif
             realityViewContent.add(mainCamera)
@@ -135,12 +135,12 @@ import Spatial
             for splatPrim in usd.splatPrims {
                 let e = Entity()
                 e.name = usd.url.lastPathComponent
-                e.position = SIMD3<Float>(.random(in: -1...1),
-                                          -(splatPrim.extent.flatMap { extent in
+                e.transform = splatPrim.prim.originFromPrimTransform()
+                e.position += SIMD3<Float>(.random(in: -1...1),
+                                           -(splatPrim.extent.flatMap { extent in
                     extent.map(\.y).min()
                 } ?? 0),
-                                          .random(in: -1...1))
-                e.transform.rotation = .init(angle: .pi, axis: [1, 0, 0])
+                                           .random(in: -1...1)) * e.transform.scale
                 root.addChild(e)
 
                 do {
@@ -162,7 +162,7 @@ import Spatial
         if let pointCloudRendererTexture {
             var clearMaterial = UnlitMaterial(color: .clear)
             clearMaterial.opacityThreshold = 1
-            let size = SIMD3<Float>(1.78, 1, 0) * 10
+            let size = SIMD3<Float>(1.78, 1, 0) * 2
             let pointCloudRendererTextureBoard = ModelEntity(
                 mesh: .generatePlane(width: size.x, height: size.y),
                 materials: [clearMaterial])
@@ -223,6 +223,7 @@ import Spatial
     }
 
     func updateRenderingOptions() {
+#if !targetEnvironment(simulator)
         if renderingOptions.isRealityKit3DGSEnabled {
             root.scene?.performQuery(.init(where: .has(CompatibleGaussianSplatResourceComponent.self))).forEach { e in
                 guard let c = try? GaussianSplatComponent(e.components[CompatibleGaussianSplatResourceComponent.self]!) else { return }
@@ -233,6 +234,7 @@ import Spatial
                 e.components.remove(GaussianSplatComponent.self)
             }
         }
+#endif
 
         if renderingOptions.isCompatible3DGSEnabled {
             NSLog("%@", "TODO: start compatible 3DGS rendering")
@@ -249,10 +251,12 @@ import Spatial
         pointCloudRendererTextureBoardContainer.isEnabled = renderingOptions.isCompatible3DGSEnabled || renderingOptions.isPointCloudEnabled
     }
 
+#if os(visionOS) || os(macOS)
     struct DeviceAnchorFollowingComponent: Component {
         var arkitSession: ARKitSession? {didSet {oldValue?.stop()}}
         var worldTrackingProvider: WorldTrackingProvider?
     }
+#endif
 
 #if os(visionOS)
     struct DeviceAnchorFollowingUpdateSystem: System {
