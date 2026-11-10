@@ -28,7 +28,7 @@ struct ContentView: View {
                         }
                     Divider()
                     Text("Custom Renderers").font(.headline).padding()
-                    cameras()
+                    Cameras()
                 }
             }
         }
@@ -50,6 +50,9 @@ struct ContentView: View {
         }, isTargeted: {isDropTargeted = $0})
         .overlay {
             ConcentricRectangle().stroke(isDropTargeted ? Color.accentColor : .clear, lineWidth: 4)
+        }
+        .windowStatusBar {
+            LabeledContent("GPU Duration", value: previewModel.gpuCommandBufferDuration?.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) ?? "-")
         }
         .environment(previewModel)
     }
@@ -147,42 +150,47 @@ struct ContentView: View {
 #endif
     }
 
-    @ViewBuilder func cameras() -> some View {
-        ScrollView(.horizontal) {
-            HStack(alignment: .top) {
-                let height: Float = 1
-                ForEach(previewModel.textures.enumerated(), id: \.offset) { i, texture in
-                    VStack(alignment: .leading) {
-                        if let texture {
-                            RealityView { content in
-                                let aspect = Float(texture.descriptor.width) / Float(texture.descriptor.height)
-                                let width = height / aspect
+    struct Cameras: View {
+        @Environment(PreviewModel.self) private var previewModel
+        var body: some View {
+            ScrollView(.horizontal) {
+                HStack(alignment: .top) {
+                    let height: Float = 1
+                    ForEach(previewModel.textures.enumerated(), id: \.offset) { i, texture in
+                        VStack(alignment: .leading) {
+                            if let texture {
+                                RealityView { content in
+                                    let aspect = Float(texture.descriptor.width) / Float(texture.descriptor.height)
+                                    let width = height / aspect
 
-                                let board = ModelEntity(mesh: .generatePlane(width: width, height: height))
-                                content.add(board)
-                                var m = try! await ShaderGraphMaterial.unlit(texture2DArray: TextureResource(from: texture))
-                                m.readsDepth = false
-                                m.writesDepth = false
-                                board.model!.materials = [m]
+                                    let board = ModelEntity(mesh: .generatePlane(width: width, height: height))
+                                    content.add(board)
+                                    var m = try! await ShaderGraphMaterial.unlit(texture2DArray: TextureResource(from: texture))
+                                    m.readsDepth = false
+                                    m.writesDepth = false
+                                    board.model!.materials = [m]
+                                }
                             }
+                            TransformMatrixField3D(transform: previewModel.cameraTransformBinding(at: i))
+                            PerspectiveCameraParametersView(value: previewModel.cameraPerspectiveCameraComponentBinding(at: i))
                         }
-                        TransformMatrixField3D(transform: previewModel.cameraTransformBinding(at: i))
-                        PerspectiveCameraParametersView(value: previewModel.cameraPerspectiveCameraComponentBinding(at: i))
-                    }.overlay(alignment: .topLeading) {
-                        Text("Camera \(i)").font(.caption).padding(2)
+                        .font(.body.scaled(by: 0.75))
+                        .overlay(alignment: .topLeading) {
+                            Text("Camera \(i)").font(.caption).padding(2)
+                        }
                     }
-                }
-                .realityViewLayoutBehavior(.fixedSize)
-                // .border(.gray)
-                GroupBox {
-                    Button("Add Camera", systemImage: "plus") {
-                        previewModel.addCamera(transform: .init(translation: [0, 0, 5]))
+                    .realityViewLayoutBehavior(.fixedSize)
+                    // .border(.gray)
+                    GroupBox {
+                        Button("Add Camera", systemImage: "plus") {
+                            previewModel.addCamera(transform: .init(translation: [0, 0, 5]))
+                        }
                     }
+                    .frame(minHeight: 256)
                 }
-                .frame(minHeight: 256)
+                .padding(.horizontal)
+                .padding(.bottom)
             }
-            .padding(.horizontal)
-            .padding(.bottom)
         }
     }
 }

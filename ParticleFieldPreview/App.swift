@@ -31,15 +31,8 @@ struct App: SwiftUI.App {
         ImmersiveSpace(id: appModel.immersiveSpaceID) {
             ImmersiveView()
                 .environment(appModel)
-                .onAppear {
-                    appModel.immersiveSpaceState = .open
-                    if appModel.previewModel == nil {
-                        appModel.previewModel = .init()
-                    }
-                }
-                .onDisappear {
-                    appModel.immersiveSpaceState = .closed
-                }
+                .onAppear {appModel.immersiveSpaceState = .open}
+                .onDisappear {appModel.immersiveSpaceState = .closed}
         }
         .immersionStyle(selection: .constant(.mixed), in: .mixed)
 #endif

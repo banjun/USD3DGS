@@ -7,31 +7,125 @@ import QuartzCore
 
 /// one of the simple renderers
 @MainActor public final class PointCloudRenderer {
-    nonisolated private let _texture = Mutex<RendererPrivateTexture?>(nil)
-    nonisolated private let _llTexture = Mutex<LowLevelTexture?>(nil)
-    private struct RendererPrivateTexture: @unchecked Sendable {
-        var value: any MTLTexture
-    }
-    public var llTexture: LowLevelTexture? {_llTexture.withLock(\.self)}
-    public var textureResource: TextureResource? {
-        get throws {try llTexture.map {try TextureResource(from: $0)}}
-    }
-
-    nonisolated private let _textureSize = Mutex<SIMD2<Int>>(.init(1024, 1024))
-    public var textureSize: SIMD2<Int> {
-        get {_textureSize.withLock(\.self)}
-        set {_textureSize.withLock {$0 = newValue}}
-    }
-
     private var renderThread: Thread? {didSet {oldValue?.cancel()}}
+
+    private var realitykitContext = RealitykitContext()
+    nonisolated public struct RealitykitContext {
+        var entities: [Entity] = []
+        struct Entity {
+            var originFromEntity: simd_float4x4
+            var component: CompatibleGaussianSplatResourceComponent // NOTE: underlying LowLevelBuffer is not sendable. mutating during rendering may lead to a data-race or a race-condition
+        }
+
+        var cameras: [Camera] = []
+        struct Camera {
+            var component: CameraComponent
+        }
+    }
+
+    public struct CameraComponent: Component, Equatable {
+        /// declare stereo properties, for use by the caller on calulation of views
+        public var viewFromCameras: [float4x4]
+        /// declare viewport aspect, for use by the caller on calulation of views
+        public var viewportAspect: Float // width / height
+        /// declare texture requirements
+        public var renderTargetTextureSize: SIMD2<Int>
+
+        /// caller of the renderer should update this periodically if needed
+        public var views: [View]
+        public struct View: Sendable, Equatable {
+            public var viewFromOrigin: simd_float4x4
+            public var projectionFromView: simd_float4x4
+
+            public init(viewFromOrigin: simd_float4x4, projectionFromView: simd_float4x4) {
+                self.viewFromOrigin = viewFromOrigin
+                self.projectionFromView = projectionFromView
+            }
+        }
+
+        public var renderTarget: RenderTarget
+        public var renderTargetTexture: LowLevelTexture? {
+            get {renderTarget.texture}
+            set {renderTarget.texture = newValue}
+        }
+        public struct RenderTarget: Hashable {
+            /// automatically created by the renderer when needed
+            public var texture: LowLevelTexture?
+
+            public init(texture: LowLevelTexture? = nil) {
+                self.texture = texture
+            }
+            public func hash(into hasher: inout Hasher) {
+                if let texture {
+                    hasher.combine(ObjectIdentifier(texture))
+                } else {
+                    hasher.combine(0)
+                }
+            }
+            public static func == (lhs: borrowing PointCloudRenderer.CameraComponent.RenderTarget, rhs: borrowing PointCloudRenderer.CameraComponent.RenderTarget) -> Bool {
+                lhs.texture === rhs.texture
+            }
+        }
+
+        public init(viewFromCameras: [float4x4] = [matrix_identity_float4x4], viewportAspect: Float = 1, renderTargetTextureSize: SIMD2<Int> = .init(1024, 1024), views: [View] = [], renderTarget: RenderTarget = .init()) {
+            self.viewFromCameras = viewFromCameras
+            self.viewportAspect = viewportAspect
+            self.renderTargetTextureSize = renderTargetTextureSize
+            self.views = views
+            self.renderTarget = renderTarget
+        }
+    }
+
     nonisolated private let _viewProjectionMatrixProvider = Mutex<RendererViewProjectionMatrix.Provider?>(nil)
     public var viewProjectionMatrixProvider: RendererViewProjectionMatrix.Provider? {
         get {_viewProjectionMatrixProvider.withLock(\.self)}
         set {_viewProjectionMatrixProvider.withLock {$0 = newValue}}
     }
 
+    nonisolated private let _gpuCommandBufferDuration = Mutex<Duration>(.zero)
+    public var gpuCommandBufferDuration: Duration {
+        get {_gpuCommandBufferDuration.withLock(\.self)}
+        set {_gpuCommandBufferDuration.withLock {$0 = newValue}}
+    }
+
     public init(viewProjectionMatrixProvider: RendererViewProjectionMatrix.Provider?) {
         self.viewProjectionMatrixProvider = viewProjectionMatrixProvider
+    }
+
+    public func updateRealityKitContext(scene: RealityKit.Scene) -> RealitykitContext {
+        realitykitContext.entities = scene.performQuery(EntityQuery(where: .has(CompatibleGaussianSplatResourceComponent.self))).filter(\.isEnabledInHierarchy).map { e in
+            RealitykitContext.Entity(originFromEntity: e.transformMatrix(relativeTo: nil),
+                                     component: e.components[CompatibleGaussianSplatResourceComponent.self]!)
+        }
+        realitykitContext.cameras = scene.performQuery(EntityQuery(where: .has(CameraComponent.self))).filter(\.isEnabledInHierarchy).map { e in
+            let oldC = e.components[CameraComponent.self]!
+            var c = oldC
+            defer {
+                if c != oldC {
+                    e.components.set(c)
+                }
+            }
+            if c.renderTargetTexture == nil
+                || c.renderTargetTexture?.descriptor.width != c.renderTargetTextureSize.x
+                || c.renderTargetTexture?.descriptor.height != c.renderTargetTextureSize.y {
+                NSLog("%@", "creating texture for \(e.id), c.views.count = \( c.views.count)")
+                if c.views.count > 0 {
+                    c.renderTargetTexture = try! LowLevelTexture(descriptor: {
+                        var d = LowLevelTexture.Descriptor()
+                        d.arrayLength = c.views.count
+                        d.textureType = .type2DArray
+                        d.pixelFormat = .rgba16Float
+                        d.width = c.renderTargetTextureSize.x
+                        d.height = c.renderTargetTextureSize.y
+                        d.mipmapLevelCount = 1
+                        d.textureUsage = [.renderTarget, .shaderRead]
+                        return d
+                    }())
+                }
+            }
+            return RealitykitContext.Camera(component: c)
+        }
+        return realitykitContext
     }
 
     public func startRenderLoop(device: any MTLDevice = MTLCreateSystemDefaultDevice()!, threadQoS: QualityOfService = .default, realityKitScene: RealityKit.Scene? = nil) {
@@ -69,83 +163,6 @@ import QuartzCore
 
     public func stopRenderLoop() {
         renderThread = nil
-    }
-
-    @MainActor private var realitykitContext = RealitykitContext()
-    nonisolated public struct RealitykitContext {
-        var entities: [Entity] = []
-        struct Entity {
-            var originFromEntity: simd_float4x4
-            var component: CompatibleGaussianSplatResourceComponent // NOTE: underlying LowLevelBuffer is not sendable. mutating during rendering may lead to a data-race or a race-condition
-        }
-
-        var cameras: [Camera] = []
-        struct Camera {
-            var component: CameraComponent
-        }
-    }
-
-    public struct CameraComponent: Component {
-        /// declare stereo properties, for use by the caller on calulation of views
-        public var viewFromCameras: [float4x4]
-        /// declare viewport aspect, for use by the caller on calulation of views
-        public var viewportAspect: Float // width / height
-        /// declare texture requirements
-        public var renderTargetTextureSize: SIMD2<Int>
-
-        /// caller of the renderer should update this periodically if needed
-        public var views: [View]
-        public struct View: Sendable {
-            public var viewFromOrigin: simd_float4x4
-            public var projectionFromView: simd_float4x4
-            
-            public init(viewFromOrigin: simd_float4x4, projectionFromView: simd_float4x4) {
-                self.viewFromOrigin = viewFromOrigin
-                self.projectionFromView = projectionFromView
-            }
-        }
-
-        /// automatically created by the renderer when needed
-        public var renderTargetTexture: LowLevelTexture?
-
-        public init(viewFromCameras: [float4x4] = [matrix_identity_float4x4], viewportAspect: Float = 1, renderTargetTextureSize: SIMD2<Int> = .init(1024, 1024), views: [View] = [], renderTargetTexture: LowLevelTexture? = nil) {
-            self.viewFromCameras = viewFromCameras
-            self.viewportAspect = viewportAspect
-            self.renderTargetTextureSize = renderTargetTextureSize
-            self.views = views
-            self.renderTargetTexture = renderTargetTexture
-        }
-    }
-
-    @MainActor public func updateRealityKitContext(scene: RealityKit.Scene) -> RealitykitContext {
-        realitykitContext.entities = scene.performQuery(EntityQuery(where: .has(CompatibleGaussianSplatResourceComponent.self))).map { e in
-            RealitykitContext.Entity(originFromEntity: e.transformMatrix(relativeTo: nil),
-                                     component: e.components[CompatibleGaussianSplatResourceComponent.self]!)
-        }
-        realitykitContext.cameras = scene.performQuery(EntityQuery(where: .has(CameraComponent.self))).map { e in
-            var c = e.components[CameraComponent.self]!
-            defer {e.components.set(c)}
-            if c.renderTargetTexture == nil
-                || c.renderTargetTexture?.descriptor.width != c.renderTargetTextureSize.x
-                || c.renderTargetTexture?.descriptor.height != c.renderTargetTextureSize.y {
-                NSLog("%@", "creating texture for \(e.id), c.views.count = \( c.views.count)")
-                if c.views.count > 0 {
-                    c.renderTargetTexture = try! LowLevelTexture(descriptor: {
-                        var d = LowLevelTexture.Descriptor()
-                        d.arrayLength = c.views.count
-                        d.textureType = .type2DArray
-                        d.pixelFormat = .rgba16Float
-                        d.width = c.renderTargetTextureSize.x
-                        d.height = c.renderTargetTextureSize.y
-                        d.mipmapLevelCount = 1
-                        d.textureUsage = [.renderTarget, .shaderRead]
-                        return d
-                    }())
-                }
-            }
-            return RealitykitContext.Camera(component: c)
-        }
-        return realitykitContext
     }
 
     nonisolated private func renderFrame(device: any MTLDevice, commandQueue: any MTLCommandQueue, renderPipelineState: any MTLRenderPipelineState, realityKitScene: RealityKit.Scene?) {
@@ -227,6 +244,13 @@ import QuartzCore
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: verticesPerCircle, instanceCount: circleCount)
             }
         }
+
+        commandBuffer.addCompletedHandler { commandBuffer in
+            let start = commandBuffer.gpuStartTime
+            let end = commandBuffer.gpuEndTime
+            self._gpuCommandBufferDuration.withLock {$0 = Duration.seconds(end - start)}
+        }
+
         // MARK: - endSubmission
     }
 }

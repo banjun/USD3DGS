@@ -60,7 +60,29 @@ import Spatial
         addCamera(transform: Transform(matrix: Transform(rotation: .init(angle: .pi / 2, axis: [0, 1, 0])).matrix * Transform(translation: [0, 0, 5]).matrix))
         addCamera(transform: Transform(matrix: Transform(rotation: .init(angle: -.pi / 2, axis: [1, 0, 0])).matrix * Transform(translation: [0, 0, 5]).matrix))
         updateCameras()
+
+        Task { [weak self] in
+            var prev: LowLevelTexture?
+            for await llTexture in Observations({[weak self] in self?.textures.first}) {
+                guard let llTexture else { continue }
+                guard prev !== llTexture else { continue }
+                prev = llTexture
+                guard let llTexture, let texture = try? await TextureResource(from: llTexture) else { continue }
+                self?.pointCloudRendererTexture = texture
+            }
+        }
+
+        Task { [weak self] in
+            do {
+                while !Task.isCancelled, let self {
+                    try await Task.sleep(for: .seconds(1))
+                        gpuCommandBufferDuration = pointCloudRenderer?.gpuCommandBufferDuration
+                }
+            } catch {}
+        }
     }
+
+    private(set) var gpuCommandBufferDuration: Duration?
 
     func didAppear() async {
         isLoading = true
@@ -69,6 +91,8 @@ import Spatial
 //        root.position = [0, 0, -1]
         realityViewContent?.add(mainCamera)
 
+        pointCloudRendererTexture = nil
+        updateCameras()
         await createEntities()
 #if os(visionOS) && targetEnvironment(simulator)
         let pointCloudRenderer = PointCloudRenderer(viewProjectionMatrixProvider: DeviceAnchorViewProjectionMatrixProvider.visionOSSimulator(arkitSession: ARKitSession()))
@@ -78,17 +102,6 @@ import Spatial
         self.pointCloudRenderer = pointCloudRenderer
         try! await pointCloudRenderer.viewProjectionMatrixProvider?.run()
         pointCloudRenderer.startRenderLoop(realityKitScene: root.scene)
-        Task {
-            pointCloudRendererTexture = nil
-            do {
-                while pointCloudRendererTexture == nil {
-                    try await Task.sleep(for: .seconds(0.5))
-                    pointCloudRendererTexture = try pointCloudRenderer.textureResource
-                }
-            } catch {
-                NSLog("%@", "\(#file) cannot get texture resource from renderer: \(String(describing: error))")
-            }
-        }
 //        #endif
 
         CameraViewUpdateSystem.registerSystem()
@@ -188,8 +201,13 @@ import Spatial
         init(scene: RealityKit.Scene) {}
         func update(context: SceneUpdateContext) {
             context.entities(matching: Self.query, updatingSystemWhen: .rendering).forEach { e in
-                var c = e.components[PointCloudRenderer.CameraComponent.self]!
-                defer {e.components.set(c)}
+                let oldC = e.components[PointCloudRenderer.CameraComponent.self]!
+                var c = oldC
+                defer {
+                    if c != oldC {
+                        e.components.set(c)
+                    }
+                }
                 let originFromCamera = e.transformMatrix(relativeTo: nil)
                 let cameraFromOrigin = originFromCamera.inverse
 

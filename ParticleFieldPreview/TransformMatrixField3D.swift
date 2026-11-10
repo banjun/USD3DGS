@@ -5,30 +5,35 @@ struct TransformMatrixField3D: View {
     @Binding var transform: Transform
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Translation")
-            HStack {
-                field("X", value: vectorBinding(\.translation.x))
-                field("Y", value: vectorBinding(\.translation.y))
-                field("Z", value: vectorBinding(\.translation.z))
+        Grid(alignment: .trailing) {
+            GridRow {
+                Text("Translation")
+                HStack {
+                    field("X", value: vectorBinding(\.translation.x))
+                    field("Y", value: vectorBinding(\.translation.y))
+                    field("Z", value: vectorBinding(\.translation.z))
+                }
             }
 
-            Text("Rotation (degrees)")
-            HStack {
-                field("Pitch", value: rotationBinding(index: 0))
-                field("Yaw", value: rotationBinding(index: 1))
-                field("Roll", value: rotationBinding(index: 2))
+            GridRow {
+                Text("Rotation")
+                HStack {
+                    field("Pitch", value: rotationBinding(index: 0))
+                    field("Yaw", value: rotationBinding(index: 1))
+                    field("Roll", value: rotationBinding(index: 2))
+                }
             }
 
-            Text("Scale")
-            HStack {
-                field("X", value: vectorBinding(\.scale.x))
-                field("Y", value: vectorBinding(\.scale.y))
-                field("Z", value: vectorBinding(\.scale.z))
+            GridRow {
+                Text("Scale")
+                HStack {
+                    field("X", value: vectorBinding(\.scale.x))
+                    field("Y", value: vectorBinding(\.scale.y))
+                    field("Z", value: vectorBinding(\.scale.z))
+                }
             }
         }
         .textFieldStyle(.roundedBorder)
-        .font(.body.scaled(by: 0.75))
     }
 
     private func field(_ title: String, value: Binding<Float>) -> some View {
