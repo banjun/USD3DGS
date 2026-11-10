@@ -76,20 +76,13 @@ import QuartzCore
         }
     }
 
-    nonisolated private let _viewProjectionMatrixProvider = Mutex<RendererViewProjectionMatrix.Provider?>(nil)
-    public var viewProjectionMatrixProvider: RendererViewProjectionMatrix.Provider? {
-        get {_viewProjectionMatrixProvider.withLock(\.self)}
-        set {_viewProjectionMatrixProvider.withLock {$0 = newValue}}
-    }
-
     nonisolated private let _gpuCommandBufferDuration = Mutex<Duration>(.zero)
     public var gpuCommandBufferDuration: Duration {
         get {_gpuCommandBufferDuration.withLock(\.self)}
         set {_gpuCommandBufferDuration.withLock {$0 = newValue}}
     }
 
-    public init(viewProjectionMatrixProvider: RendererViewProjectionMatrix.Provider?) {
-        self.viewProjectionMatrixProvider = viewProjectionMatrixProvider
+    public init() {
     }
 
     public func updateRealityKitContext(scene: RealityKit.Scene) -> RealitykitContext {
@@ -180,7 +173,6 @@ import QuartzCore
         }
         // MARK: - endUpdate
         // MARK: - startSubmission
-
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
         defer {commandBuffer.commit()}
 
@@ -203,9 +195,12 @@ import QuartzCore
 
             encoder.setRenderPipelineState(renderPipelineState)
 
+#if !targetEnvironment(simulator)
             if device.supportsVertexAmplificationCount(viewCount) {
+                // Simulator emits: invalid usage because device does not support vertex amplification.
                 encoder.setVertexAmplificationCount(viewCount, viewMappings: nil)
             }
+#endif
 
             for entity in entities {
                 let bufferResource = entity.component.bufferResource
@@ -216,7 +211,7 @@ import QuartzCore
                     var projectionFromView: (float4x4, float4x4)
                     var circleCount: UInt32
                     var circleSegments: UInt32 = 16
-                    var circleRadius: Float = 0.1
+                    var circleRadius: Float = 0.03
                 }
                 var vertexUniforms = VertexUniforms(
                     originFromModel: entity.originFromEntity,

@@ -26,6 +26,7 @@ struct App: SwiftUI.App {
                 .onOpenURL {appModel.openURLs([$0])}
 #endif
         }
+        .windowToolbarLabelStyle(.constant(.titleAndIcon))
 
 #if os(visionOS)
         ImmersiveSpace(id: appModel.immersiveSpaceID) {

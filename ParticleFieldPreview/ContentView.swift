@@ -17,19 +17,20 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            HStack {
+            VStack(alignment: .leading) {
 #if os(visionOS)
                 files()
+                let textureHeight: Float = 0.1
+#else
+                preview()
+                    .overlay(alignment: .topLeading) {
+                        Text("RealityKit RealityView").font(.headline).padding()
+                    }
+                let textureHeight: Float = 1
 #endif
-                VStack(alignment: .leading) {
-                    preview()
-                        .overlay(alignment: .topLeading) {
-                            Text("RealityKit RealityView").font(.headline).padding()
-                        }
-                    Divider()
-                    Text("Custom Renderers").font(.headline).padding()
-                    Cameras()
-                }
+                Divider()
+                Text("Custom Renderers").font(.headline).padding()
+                Cameras(textureHeight: textureHeight)
             }
         }
         .onAppear {}
@@ -101,69 +102,58 @@ struct ContentView: View {
         }
     }
 
-    @State private var textureViewEntityRoot = Entity()
     @ViewBuilder func preview() -> some View {
-#if os(visionOS)
-        RealityView { content in
-            content.add(textureViewEntityRoot)
-            let layoutGuide = ModelEntity(mesh: .generateBox(width: 0.5, height: 0.5, depth: 0.001), materials: [])
-            layoutGuide.isEnabled = false
-            content.add(layoutGuide)
-        }
-        .realityViewLayoutBehavior(.fixedSize)
-        .onChange(of: previewModel.pointCloudRendererTexture, initial: true) {_, texture in
-            if let texture {
-                Task.immediate {
-                    let aspect = if let projection = previewModel.pointCloudRenderer?.viewProjectionMatrixProvider?.queryViewProjectionMatrix(at: CACurrentMediaTime()).views.first?.projectionFromView {
-                        projection.columns.0.x / projection.columns.1.y
-                    } else {
-                        Float(texture.width) / Float(texture.height)
-                    }
-                    textureViewEntityRoot.children.removeAll()
-                    let m = try! await ShaderGraphMaterial.unlit(texture2DArray: texture, premultipliedAlpha: true, rgbGamma: 2.2, edgeFalloff: 0)
-                    let board = ModelEntity(mesh: .generateBox(width: 0.5, height: 0.5 / aspect, depth: 0.001), materials: [m])
-                    textureViewEntityRoot.addChild(board)
-                }
-            }
-        }
-#else
         Preview()
             .environment(previewModel)
             .onChange(of: appModel.usds.map(\.url), initial: true) {
                 previewModel.usds = appModel.usds
             }
             .toolbar {
+#if os(visionOS)
+                let spacer = EmptyView()
+#else
+                let spacer = ToolbarSpacer(.fixed)
+#endif
                 ToolbarItem {
-                    Button("Open") {
+                    Toggle("RealityKit.3DGS", systemImage: "circle.dotted", isOn: $previewModel.renderingOptions.isRealityKit3DGSEnabled)
+                }
+                ToolbarItem {
+                    Toggle("Compatible.3DGS", systemImage: "circle.dashed", isOn: $previewModel.renderingOptions.isCompatible3DGSEnabled)
+                }
+                ToolbarItem {
+                    Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
+                }
+                spacer
+                ToolbarItem {
+                    Button("Open", systemImage: "square.and.arrow.down") {
 #if !os(macOS)
                         isInspectorPresented = false
 #endif
                         isFileImporterPresented = true
                     }
                 }
-                ToolbarSpacer(.fixed)
+                spacer
                 ToolbarItem {
                     Button("Entities", systemImage: "slider.horizontal.3") {isInspectorPresented.toggle()}
                         .buttonBorderShape(.circle)
                 }
             }
-#endif
     }
 
     struct Cameras: View {
         @Environment(PreviewModel.self) private var previewModel
+        var textureHeight: Float = 1
         var body: some View {
             ScrollView(.horizontal) {
                 HStack(alignment: .top) {
-                    let height: Float = 1
                     ForEach(previewModel.textures.enumerated(), id: \.offset) { i, texture in
                         VStack(alignment: .leading) {
                             if let texture {
                                 RealityView { content in
                                     let aspect = Float(texture.descriptor.width) / Float(texture.descriptor.height)
-                                    let width = height / aspect
+                                    let width = textureHeight / aspect
 
-                                    let board = ModelEntity(mesh: .generatePlane(width: width, height: height))
+                                    let board = ModelEntity(mesh: .generatePlane(width: width, height: textureHeight))
                                     content.add(board)
                                     var m = try! await ShaderGraphMaterial.unlit(texture2DArray: TextureResource(from: texture))
                                     m.readsDepth = false
