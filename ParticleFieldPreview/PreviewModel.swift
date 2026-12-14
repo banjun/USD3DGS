@@ -8,7 +8,7 @@ import Spatial
 
 @Observable @MainActor final class PreviewModel {
     let root = Entity()
-    let mainCamera = PerspectiveCamera()
+    private let mainCamera = PerspectiveCamera()
     let otherCamerasRoot = Entity()
     private var subscriptions: [EventSubscription] = []
     var realityViewContent: (any RealityViewContentProtocol)? {
@@ -35,19 +35,34 @@ import Spatial
     let axes: Entity
 
     private(set) var cameras: [Entity] = [] {didSet {updateCameras()}}
-    var textures: [LowLevelTexture?] {
-        cameras.map(\.observable).map {$0.components[PointCloudRenderer.CameraComponent.self]?.renderTargetTexture}
+    var pointCloudTextures: [LowLevelTexture?] {
+        cameras.map(\.observable).map {$0.components[PointCloudRenderer.CameraComponent.self]?.value.renderTargetTexture}
+    }
+    var compatible3DGSTextures: [LowLevelTexture?] {
+        cameras.map(\.observable).map {$0.components[Compatible3DGSRenderer.CameraComponent.self]?.value.renderTargetTexture}
+    }
+
+    // example for compatible 3DGS renderer
+    private(set) var compatible3DGSRenderer: Compatible3DGSRenderer?
+    private(set) var compatible3DGSRendererTexture: TextureResource? {didSet {Task.immediate {await updateRenderedTexture()}}}
+    private(set) var compatible3DGSRendererTextureBoard: ModelEntity? {
+        didSet {
+            oldValue?.removeFromParent()
+            if let compatible3DGSRendererTextureBoard {
+                rendererTextureBoardContainer.addChild(compatible3DGSRendererTextureBoard)
+            }
+        }
     }
 
     // example for simple use case
     private(set) var pointCloudRenderer: PointCloudRenderer?
     private(set) var pointCloudRendererTexture: TextureResource? {didSet {Task.immediate {await updateRenderedTexture()}}}
-    private let pointCloudRendererTextureBoardContainer = Entity()
+    private let rendererTextureBoardContainer = Entity()
     private(set) var pointCloudRendererTextureBoard: ModelEntity? {
         didSet {
             oldValue?.removeFromParent()
             if let pointCloudRendererTextureBoard {
-                pointCloudRendererTextureBoardContainer.addChild(pointCloudRendererTextureBoard)
+                rendererTextureBoardContainer.addChild(pointCloudRendererTextureBoard)
             }
         }
     }
@@ -75,10 +90,18 @@ import Spatial
     }
 
     var showsBoardExtent: Bool = false {
-        didSet {pointCloudRendererTextureBoard?.modelDebugOptions = showsBoardExtent ? .init(visualizationMode: .textureCoordinates) : nil}
+        didSet {
+            let v = showsBoardExtent ? ModelDebugOptionsComponent(visualizationMode: .textureCoordinates) : nil
+            compatible3DGSRendererTextureBoard?.modelDebugOptions = v
+            pointCloudRendererTextureBoard?.modelDebugOptions = v
+        }
     }
     var boardExtentScale: SIMD2<Float> = .one {
-        didSet {pointCloudRendererTextureBoard?.transform.scale = SIMD3<Float>(boardExtentScale, 1)}
+        didSet {
+            let s = SIMD3<Float>(boardExtentScale, 1)
+            compatible3DGSRendererTextureBoard?.transform.scale = s
+            pointCloudRendererTextureBoard?.transform.scale = s
+        }
     }
 
     init() {
@@ -98,7 +121,18 @@ import Spatial
 
         Task { [weak self] in
             var prev: LowLevelTexture?
-            for await llTexture in Observations({[weak self] in self?.textures.first}) {
+            for await llTexture in Observations({[weak self] in self?.compatible3DGSTextures.first}) {
+                guard let llTexture else { continue }
+                guard prev !== llTexture else { continue }
+                prev = llTexture
+                guard let llTexture, let texture = try? await TextureResource(from: llTexture) else { continue }
+                self?.compatible3DGSRendererTexture = texture
+            }
+        }
+
+        Task { [weak self] in
+            var prev: LowLevelTexture?
+            for await llTexture in Observations({[weak self] in self?.pointCloudTextures.first}) {
                 guard let llTexture else { continue }
                 guard prev !== llTexture else { continue }
                 prev = llTexture
@@ -111,13 +145,13 @@ import Spatial
             do {
                 while !Task.isCancelled, let self {
                     try await Task.sleep(for: .seconds(1))
-                        gpuCommandBufferDuration = pointCloudRenderer?.gpuCommandBufferDuration
+                    gpuCommandBufferDurations = [compatible3DGSRenderer?.gpuCommandBufferDuration, pointCloudRenderer?.gpuCommandBufferDuration].compactMap(\.self)
                 }
             } catch {}
         }
     }
 
-    private(set) var gpuCommandBufferDuration: Duration?
+    private(set) var gpuCommandBufferDurations: [Duration] = []
 
     func didAppear() async {
         isLoading = true
@@ -130,9 +164,11 @@ import Spatial
 #endif
         realityViewContent?.add(mainCamera)
 
+        compatible3DGSRendererTexture = nil
         pointCloudRendererTexture = nil
         updateCameras()
         await createEntities()
+        self.compatible3DGSRenderer = Compatible3DGSRenderer()
         self.pointCloudRenderer = PointCloudRenderer()
 
         CameraViewUpdateSystem.registerSystem()
@@ -153,9 +189,12 @@ import Spatial
 
         root.children.removeAll()
         root.addChild(axes)
-        root.addChild(pointCloudRendererTextureBoardContainer)
+        root.addChild(rendererTextureBoardContainer)
+        if let compatible3DGSRendererTextureBoard {
+            rendererTextureBoardContainer.addChild(compatible3DGSRendererTextureBoard)
+        }
         if let pointCloudRendererTextureBoard {
-            pointCloudRendererTextureBoardContainer.addChild(pointCloudRendererTextureBoard)
+            rendererTextureBoardContainer.addChild(pointCloudRendererTextureBoard)
         }
 
         for usd in usds {
@@ -194,34 +233,46 @@ import Spatial
     }
 
     func updateRenderedTexture() async {
-        if let pointCloudRendererTexture {
+        func textureBoard(texture2DArray: TextureResource) async -> ModelEntity {
             var clearMaterial = UnlitMaterial(color: .clear)
             clearMaterial.opacityThreshold = 1
-            let size = SIMD3<Float>(1, 1, 0)
-            let pointCloudRendererTextureBoard = ModelEntity(
-                mesh: .generatePlane(width: size.x, height: size.y),
-                materials: [clearMaterial])
-            self.pointCloudRendererTextureBoard = pointCloudRendererTextureBoard
-            pointCloudRendererTextureBoard.components.set(CameraOrientationAlignedBillboardComponent(camera: mainCamera))
-            mainCamera.components.set(CameraProjectionTargetComponent(target: pointCloudRendererTextureBoard))
-            pointCloudRendererTextureBoard.components.set(CameraProjectionTargetBillboardComponent(
-                lt: size * [-0.5, 0.5, 0],
-                lb: size * [-0.5, -0.5, 0],
-                rb: size * [0.5, -0.5, 0],
-                rt: size * [0.5, 0.5, 0],
+            let size = SIMD2<Float>.one
+            let rendererTextureBoard = ModelEntity(mesh: .generatePlane(width: size.x, height: size.y), materials: [clearMaterial])
+            rendererTextureBoard.components.set(CameraOrientationAlignedBillboardComponent(camera: mainCamera))
+            rendererTextureBoard.components.set(CameraProjectionTargetBillboardComponent(
+                lt: SIMD3(size, 0) * [-0.5, 0.5, 0],
+                lb: SIMD3(size, 0) * [-0.5, -0.5, 0],
+                rb: SIMD3(size, 0) * [0.5, -0.5, 0],
+                rt: SIMD3(size, 0) * [0.5, 0.5, 0],
             ))
             CameraOrientationAlignedBillboardSystem.registerSystem()
 
-            var m = try! await ShaderGraphMaterial.unlit(texture2DArray: pointCloudRendererTexture, premultipliedAlpha: true, rgbGamma: 2.2, edgeFalloff: 0.1)
+            var m = try! await ShaderGraphMaterial.unlit(texture2DArray: texture2DArray, premultipliedAlpha: true, rgbGamma: 2.2, edgeFalloff: 0.1)
             m.faceCulling = .none
             m.readsDepth = true
             m.writesDepth = true
-            pointCloudRendererTextureBoard.model!.materials = [m]
+            rendererTextureBoard.model!.materials = [m]
+            return rendererTextureBoard
+        }
+        
+        if let compatible3DGSRendererTexture {
+            compatible3DGSRendererTextureBoard = await textureBoard(texture2DArray: compatible3DGSRendererTexture)
+            mainCamera.components.set(Compatible3DGSRenderer.CameraProjectionTargetComponent(value: .init(target: compatible3DGSRendererTextureBoard)))
+            self.boardExtentScale = boardExtentScale
+            self.showsBoardExtent = showsBoardExtent
+        } else {
+            compatible3DGSRendererTextureBoard = nil
+            mainCamera.components.remove(Compatible3DGSRenderer.CameraProjectionTargetComponent.self)
+        }
+
+        if let pointCloudRendererTexture {
+            pointCloudRendererTextureBoard = await textureBoard(texture2DArray: pointCloudRendererTexture)
+            mainCamera.components.set(PointCloudRenderer.CameraProjectionTargetComponent(value: .init(target: pointCloudRendererTextureBoard)))
             self.boardExtentScale = boardExtentScale
             self.showsBoardExtent = showsBoardExtent
         } else {
             pointCloudRendererTextureBoard = nil
-            mainCamera.components.remove(CameraProjectionTargetComponent.self)
+            mainCamera.components.remove(PointCloudRenderer.CameraProjectionTargetComponent.self)
         }
     }
 
@@ -233,7 +284,11 @@ import Spatial
 
     func updateCameras() {
         for camera in cameras {
-            let c = camera.components[PointCloudRenderer.CameraComponent.self] ?? PointCloudRenderer.CameraComponent(renderTargetTextureSize: [1024, 1024])
+            let c = camera.components[Compatible3DGSRenderer.CameraComponent.self] ?? Compatible3DGSRenderer.CameraComponent(value: .init(renderTargetTextureSize: [1024, 1024]))
+            camera.components.set(c)
+        }
+        for camera in cameras {
+            let c = camera.components[PointCloudRenderer.CameraComponent.self] ?? PointCloudRenderer.CameraComponent(value: .init(renderTargetTextureSize: [1024, 1024]))
             camera.components.set(c)
         }
         cameras.forEach {otherCamerasRoot.addChild($0)}
@@ -274,9 +329,9 @@ import Spatial
 #endif
 
         if renderingOptions.isCompatible3DGSEnabled {
-            NSLog("%@", "TODO: start compatible 3DGS rendering")
+            compatible3DGSRenderer?.startRenderLoop(realityKitScene: root.scene)
         } else {
-            NSLog("%@", "TODO: stop compatible 3DGS rendering")
+            compatible3DGSRenderer?.stopRenderLoop()
         }
 
         if renderingOptions.isPointCloudEnabled {
@@ -285,7 +340,9 @@ import Spatial
             pointCloudRenderer?.stopRenderLoop()
         }
 
-        pointCloudRendererTextureBoardContainer.isEnabled = renderingOptions.isCompatible3DGSEnabled || renderingOptions.isPointCloudEnabled
+        rendererTextureBoardContainer.isEnabled = renderingOptions.isCompatible3DGSEnabled || renderingOptions.isPointCloudEnabled
+        compatible3DGSRendererTextureBoard?.isEnabled = renderingOptions.isCompatible3DGSEnabled
+        pointCloudRendererTextureBoard?.isEnabled = renderingOptions.isPointCloudEnabled
     }
 
 #if os(visionOS) || os(macOS)
@@ -323,88 +380,99 @@ import Spatial
 #endif
 
     struct CameraViewUpdateSystem: System {
-        static let query = EntityQuery(where: .has(PointCloudRenderer.CameraComponent.self))
+        static let query = EntityQuery(where: .has(PointCloudRenderer.CameraComponent.self) || .has(Compatible3DGSRenderer.CameraComponent.self))
         static var dependencies: [SystemDependency] {[.after(CameraOrientationAlignedBillboardSystem.self)]}
         init(scene: RealityKit.Scene) {}
         func update(context: SceneUpdateContext) {
             context.entities(matching: Self.query, updatingSystemWhen: .rendering).filter(\.isEnabledInHierarchy).forEach { e in
-                let oldC = e.components[PointCloudRenderer.CameraComponent.self]!
-                var c = oldC
-                defer {if c != oldC {e.components.set(c)}}
+                @MainActor func update(oldC: RendererCameraComponent) -> RendererCameraComponent {
+                    var c = oldC
 
-                let originFromCamera = e.transformMatrix(relativeTo: nil)
-                let cameraFromOrigin = originFromCamera.inverse
+                    let originFromCamera = e.transformMatrix(relativeTo: nil)
+                    let cameraFromOrigin = originFromCamera.inverse
 
-                if let target = e.components[CameraProjectionTargetComponent.self]?.target,
-                    let billboard = target.components[CameraProjectionTargetBillboardComponent.self],
-                   target.isEnabledInHierarchy {
-                    // camera has target billboard. project to the billboard
-                    let lt = target.convert(transform: Transform(translation: billboard.lt), to: nil).translation
-                    let lb = target.convert(transform: Transform(translation: billboard.lb), to: nil).translation
-                    let rb = target.convert(transform: Transform(translation: billboard.rb), to: nil).translation
-                    let zNear = billboard.zNear
-                    let zFar = billboard.zFar
-                    c.views = c.viewFromCameras.map { viewFromCamera in
-                        let viewFromOrigin = viewFromCamera * cameraFromOrigin
-                        let camera = viewFromOrigin.inverse.columns.3.xyz
-                        let cameraToLB = lb - camera
-                        let cameraToRB = rb - camera
-                        let cameraToLT = lt - camera
-                        let rightDir = normalize(rb - lb)
-                        let upDir = normalize(lt - lb)
-                        var normal = normalize(cross(rightDir, upDir))
+                    if let target = e.components[PointCloudRenderer.CameraProjectionTargetComponent.self]?.value.target,
+                       let billboard = target.components[CameraProjectionTargetBillboardComponent.self],
+                       target.isEnabledInHierarchy {
+                        // camera has target billboard. project to the billboard
+                        let lt = target.convert(transform: Transform(translation: billboard.lt), to: nil).translation
+                        let lb = target.convert(transform: Transform(translation: billboard.lb), to: nil).translation
+                        let rb = target.convert(transform: Transform(translation: billboard.rb), to: nil).translation
+                        let zNear = billboard.zNear
+                        let zFar = billboard.zFar
+                        c.views = c.viewFromCameras.map { viewFromCamera in
+                            let viewFromOrigin = viewFromCamera * cameraFromOrigin
+                            let camera = viewFromOrigin.inverse.columns.3.xyz
+                            let cameraToLB = lb - camera
+                            let cameraToRB = rb - camera
+                            let cameraToLT = lt - camera
+                            let rightDir = normalize(rb - lb)
+                            let upDir = normalize(lt - lb)
+                            var normal = normalize(cross(rightDir, upDir))
 
-                        var distance = -dot(cameraToLB, normal)
-                        if distance < 0 {
-                            normal = -normal
-                            distance = -dot(cameraToLB, normal)
+                            var distance = -dot(cameraToLB, normal)
+                            if distance < 0 {
+                                normal = -normal
+                                distance = -dot(cameraToLB, normal)
+                            }
+                            distance = max(1e-6, distance)
+
+                            let left = zNear * dot(rightDir, cameraToLB) / distance
+                            let right = zNear * dot(rightDir, cameraToRB) / distance
+                            let bottom = zNear * dot(upDir, cameraToLB) / distance
+                            let top = zNear * dot(upDir, cameraToLT) / distance
+                            let scale = SIMD3<Float>(
+                                2 * zNear / (right - left),
+                                2 * zNear / (top - bottom),
+                                zFar == .infinity ? 0 : zFar / (zNear - zFar),
+                            )
+                            let offset = SIMD2<Float>((right + left) / (right - left), (top + bottom) / (top - bottom))
+
+                            let projectionFromView = simd_float4x4(
+                                SIMD4<Float>(scale.x, 0, 0, 0),
+                                SIMD4<Float>(0, scale.y, 0, 0),
+                                SIMD4<Float>(offset.x, offset.y, scale.z, -1),
+                                SIMD4<Float>(0, 0, (scale.z != 0 ? scale.z : 1) * zNear , 0),
+                            )
+                            return .init(
+                                viewFromOrigin: viewFromOrigin,
+                                projectionFromView: projectionFromView,
+                            )
                         }
-                        distance = max(1e-6, distance)
-
-                        let left = zNear * dot(rightDir, cameraToLB) / distance
-                        let right = zNear * dot(rightDir, cameraToRB) / distance
-                        let bottom = zNear * dot(upDir, cameraToLB) / distance
-                        let top = zNear * dot(upDir, cameraToLT) / distance
-                        let scale = SIMD3<Float>(
-                            2 * zNear / (right - left),
-                            2 * zNear / (top - bottom),
-                            zFar == .infinity ? 0 : zFar / (zNear - zFar),
-                        )
-                        let offset = SIMD2<Float>((right + left) / (right - left), (top + bottom) / (top - bottom))
-
-                        let projectionFromView = simd_float4x4(
-                            SIMD4<Float>(scale.x, 0, 0, 0),
-                            SIMD4<Float>(0, scale.y, 0, 0),
-                            SIMD4<Float>(offset.x, offset.y, scale.z, -1),
-                            SIMD4<Float>(0, 0, (scale.z != 0 ? scale.z : 1) * zNear , 0),
-                        )
-                        return .init(
-                            viewFromOrigin: viewFromOrigin,
-                            projectionFromView: projectionFromView,
-                        )
-                    }
-                } else if let pc = e.components[PerspectiveCameraComponent.self] ?? e.components[WrappedPerspectiveCameraComponent.self]?.value {
-                    c.views = c.viewFromCameras.map { viewFromCamera in
-                        let aspect = c.viewportAspect
-                        let fov = pc.fieldOfViewInDegrees
-                        let fovY: Float = switch pc.fieldOfViewOrientation {
-                        case .vertical: fov
-                        case .horizontal: 2 * atan(tan(fov * .pi / 180 / 2) / aspect)
-                        @unknown default: fov
+                    } else if let pc = e.components[PerspectiveCameraComponent.self] ?? e.components[WrappedPerspectiveCameraComponent.self]?.value {
+                        c.views = c.viewFromCameras.map { viewFromCamera in
+                            let aspect = c.viewportAspect
+                            let fov = pc.fieldOfViewInDegrees
+                            let fovY: Float = switch pc.fieldOfViewOrientation {
+                            case .vertical: fov
+                            case .horizontal: 2 * atan(tan(fov * .pi / 180 / 2) / aspect)
+                            @unknown default: fov
+                            }
+                            return .init(
+                                viewFromOrigin: viewFromCamera * cameraFromOrigin,
+                                projectionFromView: ProjectiveTransform3DFloat(
+                                    fovY: Angle2DFloat(degrees: fovY),
+                                    aspectRatio: aspect,
+                                    nearZ: pc.near,
+                                    farZ: pc.far,
+                                    reverseZ: true
+                                ).matrix
+                            )
                         }
-                        return .init(
-                            viewFromOrigin: viewFromCamera * cameraFromOrigin,
-                            projectionFromView: ProjectiveTransform3DFloat(
-                                fovY: Angle2DFloat(degrees: fovY),
-                                aspectRatio: aspect,
-                                nearZ: pc.near,
-                                farZ: pc.far,
-                                reverseZ: true
-                            ).matrix
-                        )
+                    } else {
+                        c.views = [] // TODO
                     }
-                } else {
-                    c.views = [] // TODO
+
+                    return c
+                }
+
+                if let wrapper = e.components[Compatible3DGSRenderer.CameraComponent.self] {
+                    let c = update(oldC: wrapper.value)
+                    if c != wrapper.value {e.components.set(Compatible3DGSRenderer.CameraComponent(value: c))}
+                }
+                if let wrapper = e.components[PointCloudRenderer.CameraComponent.self] {
+                    let c = update(oldC: wrapper.value)
+                    if c != wrapper.value {e.components.set(PointCloudRenderer.CameraComponent(value: c))}
                 }
             }
         }

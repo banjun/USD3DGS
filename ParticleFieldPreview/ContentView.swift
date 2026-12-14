@@ -120,7 +120,7 @@ struct ContentView: View {
             ConcentricRectangle().stroke(isDropTargeted ? Color.accentColor : .clear, lineWidth: 4)
         }
         .windowStatusBar {
-            LabeledContent("GPU Duration", value: previewModel.gpuCommandBufferDuration?.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) ?? "-")
+            LabeledContent("GPU Duration", value: previewModel.gpuCommandBufferDurations.map {$0.formatted(.units(allowed: [.milliseconds], width: .abbreviated))}.joined(separator: ", "))
         }
         .environment(previewModel)
     }
@@ -192,7 +192,7 @@ struct ContentView: View {
             Toggle("Camera Params", isOn: $showsParameters).padding(.horizontal).fixedSize()
             ScrollView(.horizontal) {
                 HStack(alignment: .top) {
-                    ForEach(previewModel.textures.enumerated(), id: \.offset) { i, texture in
+                    let t: (_ i: Int, _ texture: LowLevelTexture?) -> some View = { i, texture in
                         VStack(alignment: .leading) {
                             if let texture {
                                 RealityView { content in
@@ -217,7 +217,10 @@ struct ContentView: View {
                             Text("Camera \(i)").font(.caption).padding(2)
                         }
                     }
-                    .realityViewLayoutBehavior(.fixedSize)
+                    ForEach(previewModel.compatible3DGSTextures.enumerated(), id: \.offset, content: t)
+                        .realityViewLayoutBehavior(.fixedSize)
+                    ForEach(previewModel.pointCloudTextures.enumerated(), id: \.offset, content: t)
+                        .realityViewLayoutBehavior(.fixedSize)
                     // .border(.gray)
                     GroupBox {
                         Button("Add Camera", systemImage: "plus") {

@@ -27,19 +27,19 @@ struct FragmentUniforms {
     uint shStride;
 };
 
-float3 rotate(float3 dir, float4 q) {
+static float3 rotate(float3 dir, float4 q) {
     float3 t = 2.0 * cross(q.yzw, dir);
     return dir + q.x * t + cross(q.yzw, t);
 }
 
-[[vertex]] VertexOut PointCloudRenderer_vertexShader(uint vid [[vertex_id]],
-                                                     uint iid [[instance_id]],
-                                                     ushort aid [[amplification_id]],
-                                                     device const VertexUniforms &uniforms [[buffer(0)]],
-                                                     device const packed_float3 *positions [[buffer(1)]],
-                                                     device const uint *indices[[buffer(2)]],
-                                                     device const packed_float3 *scales [[buffer(3)]],
-                                                     device const float4 *rotations [[buffer(4)]])
+[[vertex]] VertexOut Compatible3DGSRenderer_vertexShader(uint vid [[vertex_id]],
+                                                         uint iid [[instance_id]],
+                                                         ushort aid [[amplification_id]],
+                                                         device const VertexUniforms &uniforms [[buffer(0)]],
+                                                         device const packed_float3 *positions [[buffer(1)]],
+                                                         device const uint *indices[[buffer(2)]],
+                                                         device const packed_float3 *scales [[buffer(3)]],
+                                                         device const float4 *rotations [[buffer(4)]])
 {
     auto index = indices[iid];
 
@@ -73,14 +73,15 @@ float3 rotate(float3 dir, float4 q) {
     };
 }
 
-[[fragment]] half4 PointCloudRenderer_fragmentShader(FragmentIn in [[stage_in]],
-                                                     device const FragmentUniforms &uniforms [[buffer(0)]],
-                                                     device const float *opacities [[buffer(2)]],
-                                                     device const packed_float3 *shCoeffs [[buffer(3)]])
+[[fragment]] half4 Compatible3DGSRenderer_fragmentShader(FragmentIn in [[stage_in]],
+                                                         device const FragmentUniforms &uniforms [[buffer(0)]],
+                                                         device const float *opacities [[buffer(2)]],
+                                                         device const packed_float3 *shCoeffs [[buffer(3)]])
 {
     const auto shc0 = 0.28209479f;
     auto sh0 = shCoeffs[in.index * uniforms.shStride];
     auto rgb = shc0 * sh0 + 0.5;
+    rgb = float3(rgb.b, rgb.g, rgb.r);
     auto a = opacities[in.index];
     return half4(float4(rgb * a, a));
 }

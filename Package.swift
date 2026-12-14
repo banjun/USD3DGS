@@ -15,7 +15,10 @@ let package = Package(
         // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "USD3DGS",
-            exclude: ["Renderer/PointCloudRenderer.metal"], // by MetalCompilerPlugin
+            exclude: [
+                "Renderer/PointCloudRenderer/PointCloudRenderer.metal", // by MetalCompilerPlugin
+                "Renderer/Compatible3DGSRenderer/Compatible3DGSRenderer.metal", // by MetalCompilerPlugin
+            ],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
