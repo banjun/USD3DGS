@@ -59,6 +59,28 @@ import Spatial
         var isPointCloudEnabled = true
     }
 
+    var pointCloudOptions: PointCloudOptions = .init() {
+        didSet {
+            pointCloudRenderer?.maxPointsPerEntity = pointCloudOptions.maxPoints
+            pointCloudRenderer?.randomSample = pointCloudOptions.randomSample
+            pointCloudRenderer?.circleRadius = pointCloudOptions.circleRadius
+            pointCloudRenderer?.isScaleAndRotationEnabled = pointCloudOptions.isScaleAndRotationEnabled
+        }
+    }
+    struct PointCloudOptions: Hashable {
+        var maxPoints: Int = 10_000
+        var randomSample = true
+        var circleRadius: Float = 1
+        var isScaleAndRotationEnabled = true
+    }
+
+    var showsBoardExtent: Bool = false {
+        didSet {pointCloudRendererTextureBoard?.modelDebugOptions = showsBoardExtent ? .init(visualizationMode: .textureCoordinates) : nil}
+    }
+    var boardExtentScale: SIMD2<Float> = .one {
+        didSet {pointCloudRendererTextureBoard?.transform.scale = SIMD3<Float>(boardExtentScale, 1)}
+    }
+
     init() {
         axes = Entity()
         axes.name = "axes"
@@ -136,11 +158,6 @@ import Spatial
                 let e = Entity()
                 e.name = usd.url.lastPathComponent
                 e.transform = splatPrim.prim.originFromPrimTransform()
-                e.position += SIMD3<Float>(.random(in: -1...1),
-                                           -(splatPrim.extent.flatMap { extent in
-                    extent.map(\.y).min()
-                } ?? 0),
-                                           .random(in: -1...1)) * e.transform.scale
                 root.addChild(e)
 
                 do {
@@ -162,7 +179,7 @@ import Spatial
         if let pointCloudRendererTexture {
             var clearMaterial = UnlitMaterial(color: .clear)
             clearMaterial.opacityThreshold = 1
-            let size = SIMD3<Float>(1.78, 1, 0) * 2
+            let size = SIMD3<Float>(1, 1, 0)
             let pointCloudRendererTextureBoard = ModelEntity(
                 mesh: .generatePlane(width: size.x, height: size.y),
                 materials: [clearMaterial])
@@ -182,6 +199,8 @@ import Spatial
             m.readsDepth = true
             m.writesDepth = true
             pointCloudRendererTextureBoard.model!.materials = [m]
+            self.boardExtentScale = boardExtentScale
+            self.showsBoardExtent = showsBoardExtent
         } else {
             pointCloudRendererTextureBoard = nil
             mainCamera.components.remove(CameraProjectionTargetComponent.self)
@@ -196,7 +215,7 @@ import Spatial
 
     func updateCameras() {
         for camera in cameras {
-            let c = camera.components[PointCloudRenderer.CameraComponent.self] ?? PointCloudRenderer.CameraComponent(views: [])
+            let c = camera.components[PointCloudRenderer.CameraComponent.self] ?? PointCloudRenderer.CameraComponent(renderTargetTextureSize: [1024, 1024])
             camera.components.set(c)
         }
         cameras.forEach {otherCamerasRoot.addChild($0)}
@@ -287,7 +306,7 @@ import Spatial
 
     struct CameraViewUpdateSystem: System {
         static let query = EntityQuery(where: .has(PointCloudRenderer.CameraComponent.self))
-        // static var dependencies: [SystemDependency] {[.after(CameraOrientationAlignedBillboardSystem.self)]}
+        static var dependencies: [SystemDependency] {[.after(CameraOrientationAlignedBillboardSystem.self)]}
         init(scene: RealityKit.Scene) {}
         func update(context: SceneUpdateContext) {
             context.entities(matching: Self.query, updatingSystemWhen: .rendering).filter(\.isEnabledInHierarchy).forEach { e in
@@ -379,17 +398,19 @@ import Spatial
             if state == nil {
                 state = mainCamera.transform
             }
-            let forward = simd_act(state!.rotation, SIMD3<Float>(0, 0, -1))
-            let right = simd_act(state!.rotation, SIMD3<Float>(1, 0, 0))
-            let up = simd_act(state!.rotation, SIMD3<Float>(0, 1, 0))
 
-            let targetDistance: Float = 5
-            let target = state!.translation + forward * targetDistance
+            let targetDistance: Float = 2
+            // let origin = mainCamera.parent
+            let originFromCameraAtDragStart = state!.matrix
+            let cameraAtDragStartFromTarget = Transform(translation: [0, 0, -targetDistance]).matrix
+            let originFromTarget = originFromCameraAtDragStart * cameraAtDragStartFromTarget
 
-            let pitch = Transform(rotation: .init(angle: -Float(value.translation.height) * orbitSensitivity, axis: right)).matrix
-            let yaw = Transform(rotation: .init(angle: -Float(value.translation.width) * orbitSensitivity, axis: up)).matrix
-            mainCamera.transform = Transform(matrix: pitch * yaw * state!.matrix)
-            mainCamera.look(at: target, from: mainCamera.transform.translation, upVector: up, relativeTo: mainCamera.parent)
+            let yawInTarget = simd_quatf(angle: Float(value.translation.width) * orbitSensitivity, axis: [0, 1, 0])
+            let pitchInTarget = simd_quatf(angle: Float(value.translation.height) * orbitSensitivity, axis: [1, 0, 0])
+            let rotationInTarget = Transform(rotation: pitchInTarget * yawInTarget).matrix
+            let cameraFromTarget = cameraAtDragStartFromTarget * rotationInTarget
+            let originFromCamera = originFromTarget * cameraFromTarget.inverse
+            mainCamera.transform = Transform(matrix: originFromCamera)
         }
         .exclusively(before: MagnifyGesture(minimumScaleDelta: 0).updating(gestureState) { [weak self] value, state, transaction in
             guard let self else { return }

@@ -19,45 +19,43 @@ struct ContentView: View {
         NavigationStack {
             VStack(alignment: .leading) {
 #if os(visionOS)
-                files()
-                let textureHeight: Float = 0.1
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading) {
+                        files()
+                        let textureHeight: Float = 0.1
+                        Divider()
+                        Text("Custom Renderers").font(.headline).padding()
+                        Cameras(textureHeight: textureHeight)
+                    }
+                    Divider()
+                    VStack {
+                        GroupBox {
+                            @Bindable var previewModel = previewModel
+                            Toggle("RealityKit.3DGS", systemImage: "circle.dotted", isOn: $previewModel.renderingOptions.isRealityKit3DGSEnabled)
+                            Toggle("Compatible.3DGS", systemImage: "circle.dashed", isOn: $previewModel.renderingOptions.isCompatible3DGSEnabled)
+                            Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
+                        }
+                        GroupBox {
+                            renderingOptions()
+                        }
+                    }
+                    .padding()
+                }
 #else
                 preview()
                     .overlay(alignment: .topLeading) {
                         Text("RealityKit RealityView").font(.headline).padding()
                     }
                 let textureHeight: Float = 1
-#endif
                 Divider()
                 Text("Custom Renderers").font(.headline).padding()
                 Cameras(textureHeight: textureHeight)
-            }
-        }
-        .onAppear {}
-#if !os(visionOS)
-        .inspector(isPresented: $isInspectorPresented) {
-            files()
-                .presentationDragIndicator(.visible)
-                .presentationDetents([.large, .medium, .height(64)], selection: $inspectorDetent)
-                .presentationBackgroundInteraction(.enabled)
-        }
 #endif
-        .fileImporter(isPresented: $isFileImporterPresented, allowedContentTypes: [.usd, .usdz], allowsMultipleSelection: true) {
-            appModel.openFileImporterResult($0)
-        }
-        .dropDestination(for: USDTransferable.self, action: { items, session in
-            appModel.openURLs(items.map(\.url))
-            return true
-        }, isTargeted: {isDropTargeted = $0})
+            }
 #if os(visionOS)
         .ornament(attachmentAnchor: .scene(.top), contentAlignment: .bottom) {
             @Bindable var previewModel = previewModel
             HStack {
-                GroupBox {
-                    Toggle("RealityKit.3DGS", systemImage: "circle.dotted", isOn: $previewModel.renderingOptions.isRealityKit3DGSEnabled)
-                    Toggle("Compatible.3DGS", systemImage: "circle.dashed", isOn: $previewModel.renderingOptions.isCompatible3DGSEnabled)
-                    Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
-                }
                 Button("Open...", systemImage: "square.and.arrow.down") {
                     isFileImporterPresented = true
                 }
@@ -95,6 +93,29 @@ struct ContentView: View {
             }
         }
 #endif
+        }
+        .onAppear {}
+#if !os(visionOS)
+        .inspector(isPresented: $isInspectorPresented) {
+            GroupBox {
+                renderingOptions()
+            }
+            .padding()
+            Divider()
+            files()
+                .presentationDragIndicator(.visible)
+                .presentationDetents([.large, .medium, .height(64)], selection: $inspectorDetent)
+                .presentationBackgroundInteraction(.enabled)
+                .frame(maxHeight: .infinity)
+        }
+#endif
+        .fileImporter(isPresented: $isFileImporterPresented, allowedContentTypes: [.usd, .usdz], allowsMultipleSelection: true) {
+            appModel.openFileImporterResult($0)
+        }
+        .dropDestination(for: USDTransferable.self, action: { items, session in
+            appModel.openURLs(items.map(\.url))
+            return true
+        }, isTargeted: {isDropTargeted = $0})
         .overlay {
             ConcentricRectangle().stroke(isDropTargeted ? Color.accentColor : .clear, lineWidth: 4)
         }
@@ -102,6 +123,24 @@ struct ContentView: View {
             LabeledContent("GPU Duration", value: previewModel.gpuCommandBufferDuration?.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) ?? "-")
         }
         .environment(previewModel)
+    }
+
+    @ViewBuilder func renderingOptions() -> some View {
+        @Bindable var previewModel = previewModel
+        VStack(alignment: .leading) {
+            Text("PointCloud Options").font(.caption)
+            LabeledContent("Max Points", value: previewModel.pointCloudOptions.maxPoints.formatted())
+            Slider(value: .init(get: {Float(previewModel.pointCloudOptions.maxPoints)}, set: {previewModel.pointCloudOptions.maxPoints = Int($0)}), in: Float(1)...Float(100_000))
+            Toggle("Random Sample", isOn: $previewModel.pointCloudOptions.randomSample)
+            LabeledContent("Circle Radius", value: previewModel.pointCloudOptions.circleRadius.formatted())
+            Slider(value: $previewModel.pointCloudOptions.circleRadius, in: Float(0.01)...Float(10))
+            Toggle("Scale & Rotation", isOn: $previewModel.pointCloudOptions.isScaleAndRotationEnabled)
+            Toggle("Show Board Extent", isOn: $previewModel.showsBoardExtent)
+            LabeledContent("Board Width", value: previewModel.boardExtentScale.x.formatted())
+            Slider(value: $previewModel.boardExtentScale.x, in: Float(0.1)...Float(10))
+            LabeledContent("Board Height", value: previewModel.boardExtentScale.y.formatted())
+            Slider(value: $previewModel.boardExtentScale.y, in: Float(0.1)...Float(10))
+        }
     }
 
     @ViewBuilder func files() -> some View {
@@ -146,9 +185,11 @@ struct ContentView: View {
     }
 
     struct Cameras: View {
+        @State private var showsParameters: Bool = false // may cause heavy SwiftUI layout updates
         @Environment(PreviewModel.self) private var previewModel
         var textureHeight: Float = 1
         var body: some View {
+            Toggle("Camera Params", isOn: $showsParameters).padding(.horizontal).fixedSize()
             ScrollView(.horizontal) {
                 HStack(alignment: .top) {
                     ForEach(previewModel.textures.enumerated(), id: \.offset) { i, texture in
@@ -166,8 +207,10 @@ struct ContentView: View {
                                     board.model!.materials = [m]
                                 }
                             }
-                            TransformMatrixField3D(transform: previewModel.cameraTransformBinding(at: i))
-                            PerspectiveCameraParametersView(value: previewModel.cameraPerspectiveCameraComponentBinding(at: i))
+                            if showsParameters {
+                                TransformMatrixField3D(transform: previewModel.cameraTransformBinding(at: i))
+                                PerspectiveCameraParametersView(value: previewModel.cameraPerspectiveCameraComponentBinding(at: i))
+                            }
                         }
                         .font(.body.scaled(by: 0.75))
                         .overlay(alignment: .topLeading) {

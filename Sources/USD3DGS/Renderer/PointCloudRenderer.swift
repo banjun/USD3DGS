@@ -13,6 +13,7 @@ import QuartzCore
     nonisolated public struct RealitykitContext {
         var entities: [Entity] = []
         struct Entity {
+            var id: RealityKit.Entity.ID
             var originFromEntity: simd_float4x4
             var component: CompatibleGaussianSplatResourceComponent // NOTE: underlying LowLevelBuffer is not sendable. mutating during rendering may lead to a data-race or a race-condition
         }
@@ -76,6 +77,30 @@ import QuartzCore
         }
     }
 
+    nonisolated private let _maxPointsPerEntity = Mutex<Int>(10_000)
+    public var maxPointsPerEntity: Int {
+        get {_maxPointsPerEntity.withLock {$0}}
+        set {_maxPointsPerEntity.withLock {$0 = newValue}}
+    }
+
+    nonisolated private let _randomSample = Mutex<Bool>(true)
+    public var randomSample: Bool {
+        get {_randomSample.withLock {$0}}
+        set {_randomSample.withLock {$0 = newValue}}
+    }
+
+    nonisolated private let _isScaleAndRotationEnabled = Mutex<Bool>(true)
+    public var isScaleAndRotationEnabled: Bool {
+        get {_isScaleAndRotationEnabled.withLock {$0}}
+        set {_isScaleAndRotationEnabled.withLock {$0 = newValue}}
+    }
+
+    nonisolated private let _circleRadius = Mutex<Float>(1)
+    public var circleRadius: Float {
+        get {_circleRadius.withLock {$0}}
+        set {_circleRadius.withLock {$0 = newValue}}
+    }
+
     nonisolated private let _gpuCommandBufferDuration = Mutex<Duration>(.zero)
     public var gpuCommandBufferDuration: Duration {
         get {_gpuCommandBufferDuration.withLock(\.self)}
@@ -87,7 +112,8 @@ import QuartzCore
 
     public func updateRealityKitContext(scene: RealityKit.Scene) -> RealitykitContext {
         realitykitContext.entities = scene.performQuery(EntityQuery(where: .has(CompatibleGaussianSplatResourceComponent.self))).filter(\.isEnabledInHierarchy).map { e in
-            RealitykitContext.Entity(originFromEntity: e.transformMatrix(relativeTo: nil),
+            RealitykitContext.Entity(id: e.id,
+                                     originFromEntity: e.transformMatrix(relativeTo: nil),
                                      component: e.components[CompatibleGaussianSplatResourceComponent.self]!)
         }
         realitykitContext.cameras = scene.performQuery(EntityQuery(where: .has(CameraComponent.self))).filter(\.isEnabledInHierarchy).map { e in
@@ -131,7 +157,15 @@ import QuartzCore
                 d.maxVertexAmplificationCount = 2
             }
             let lib = device.makeBundleDefaultLibrary()!
-            d.vertexFunction = lib.makeFunction(name: "PointCloudRenderer_vertexShader")
+            d.vertexFunction = try! lib.makeFunction(name: "PointCloudRenderer_vertexShader", constantValues: {
+                let fcs = MTLFunctionConstantValues()
+                var supports_render_target_array_index = true
+#if targetEnvironment(simulator)
+                supports_render_target_array_index = false
+#endif
+                fcs.setConstantValue(&supports_render_target_array_index, type: .bool, withName: "supports_render_target_array_index")
+                return fcs
+            }())
             d.fragmentFunction = lib.makeFunction(name: "PointCloudRenderer_fragmentShader")
             d.colorAttachments[0].pixelFormat = .rgba16Float
             d.colorAttachments[0].isBlendingEnabled = true
@@ -144,9 +178,10 @@ import QuartzCore
             return d
         }()) else { return }
         renderThread = Thread { [weak self] in
+            var threadLocalCache = ThreadLocalCache()
             while !Thread.current.isCancelled, let self {
                 autoreleasepool {
-                    self.renderFrame(device: device, commandQueue: commandQueue, renderPipelineState: renderPipelineState, realityKitScene: realityKitScene)
+                    self.renderFrame(device: device, commandQueue: commandQueue, renderPipelineState: renderPipelineState, realityKitScene: realityKitScene, threadLocalCache: &threadLocalCache)
                 }
             }
         }
@@ -158,7 +193,11 @@ import QuartzCore
         renderThread = nil
     }
 
-    nonisolated private func renderFrame(device: any MTLDevice, commandQueue: any MTLCommandQueue, renderPipelineState: any MTLRenderPipelineState, realityKitScene: RealityKit.Scene?) {
+    struct ThreadLocalCache {
+        var indicesBuffer: [Entity.ID: LowLevelBuffer] = [:]
+    }
+
+    nonisolated private func renderFrame(device: any MTLDevice, commandQueue: any MTLCommandQueue, renderPipelineState: any MTLRenderPipelineState, realityKitScene: RealityKit.Scene?, threadLocalCache: inout ThreadLocalCache) {
         // TODO: some appropriate sleep
         Thread.sleep(forTimeInterval: 0.01)
 
@@ -184,7 +223,9 @@ import QuartzCore
 
             guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: {
                 let d = MTLRenderPassDescriptor()
+#if !targetEnvironment(simulator)
                 d.renderTargetArrayLength = texture.arrayLength
+#endif
                 d.colorAttachments[0].texture = texture
                 d.colorAttachments[0].loadAction = .clear
                 d.colorAttachments[0].storeAction = .store
@@ -202,24 +243,62 @@ import QuartzCore
             }
 #endif
 
+            let validEntityIDs = entities.map(\.id)
+            threadLocalCache.indicesBuffer = threadLocalCache.indicesBuffer.filter {validEntityIDs.contains($0.key)}
+
             for entity in entities {
                 let bufferResource = entity.component.bufferResource
+                let allPointsCount = entity.component.bufferResource.count
+                let circleCount = min(_maxPointsPerEntity.withLock(\.self), allPointsCount)
+
+                // use random indices sampling circleCount from allPointCount
+                let indicesMemoryCapacity = (MemoryLayout<UInt32>.stride * circleCount + 15) & ~15
+                if (threadLocalCache.indicesBuffer[entity.id]?.descriptor.capacity ?? 0) != indicesMemoryCapacity {
+                    do {
+                        threadLocalCache.indicesBuffer[entity.id] = try LowLevelBuffer(descriptor: .init(capacity: indicesMemoryCapacity))
+                    } catch {
+                        NSLog("%@", "cannot create LowLevelBuffer: indicesMemoryCapacity = \(indicesMemoryCapacity)")
+                        continue
+                    }
+                }
+                guard let indicesBuffer = threadLocalCache.indicesBuffer[entity.id] else { continue }
+                indicesBuffer.withUnsafeMutableBytes {
+                    // TODO: buffer can be reused within next several frames, not generating every frame
+                    let dst = $0.assumingMemoryBound(to: UInt32.self)
+                    let randomSample = self._randomSample.withLock {$0}
+                    if randomSample {
+                        let rg = CycleWalkingLCGPermutation(maxValue: UInt32(allPointsCount))
+                        for i in 0..<circleCount {
+                            dst[i] = rg.permute(UInt32(i))
+                        }
+                    } else {
+                        for i in 0..<circleCount {
+                            dst[i] = UInt32(i)
+                        }
+                    }
+                }
 
                 struct VertexUniforms {
                     var originFromModel: float4x4
+                    var modelFromOrigin: float4x4
                     var viewFromOrigin: (float4x4, float4x4)
+                    var originFromView: (float4x4, float4x4)
                     var projectionFromView: (float4x4, float4x4)
-                    var circleCount: UInt32
                     var circleSegments: UInt32 = 16
-                    var circleRadius: Float = 0.01
+                    var circleRadius: Float = 1
+                    var isScaleAndRotationEnabled: Bool = true
                 }
                 var vertexUniforms = VertexUniforms(
                     originFromModel: entity.originFromEntity,
+                    modelFromOrigin: entity.originFromEntity.inverse,
                     viewFromOrigin: (views.first!.viewFromOrigin,
                                      views.last!.viewFromOrigin),
+                    originFromView: (views.first!.viewFromOrigin.inverse,
+                                     views.last!.viewFromOrigin.inverse),
                     projectionFromView: (views.first!.projectionFromView,
                                          views.last!.projectionFromView),
-                    circleCount: UInt32(entity.component.bufferResource.count),
+                    circleRadius: _circleRadius.withLock {$0},
+                    isScaleAndRotationEnabled: _isScaleAndRotationEnabled.withLock {$0},
                 )
                 encoder.setVertexBytes(&vertexUniforms, length: MemoryLayout.stride(ofValue: vertexUniforms), index: 0)
 
@@ -231,10 +310,12 @@ import QuartzCore
 
                 // set buffers ignoring scale & rotation to keep the renderer simple example
                 encoder.setVertexBuffer(bufferResource.position.buffer.read(using: commandBuffer), offset: 0, index: 1)
+                encoder.setVertexBuffer(indicesBuffer.read(using: commandBuffer), offset: 0, index: 2)
+                encoder.setVertexBuffer(bufferResource.scale.buffer.read(using: commandBuffer), offset: 0, index: 3)
+                encoder.setVertexBuffer(bufferResource.rotation.buffer.read(using: commandBuffer), offset: 0, index: 4)
                 encoder.setFragmentBuffer(bufferResource.opacity.buffer.read(using: commandBuffer), offset: 0, index: 2)
                 encoder.setFragmentBuffer(bufferResource.sphericalHarmonics.bufferDescriptor.buffer.read(using: commandBuffer), offset: 0, index: 3)
 
-                let circleCount = Int(vertexUniforms.circleCount)
                 let verticesPerCircle = 2 * (Int(vertexUniforms.circleSegments) + 1)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: verticesPerCircle, instanceCount: circleCount)
             }

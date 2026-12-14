@@ -33,11 +33,23 @@ struct TransformMatrixField3D: View {
                 }
             }
         }
-        .textFieldStyle(.roundedBorder)
+        .textFieldStyle(.automatic)
+    }
+
+    struct FormattedField: View, Equatable {
+        static let format: FloatingPointFormatStyle<Float> = .number.precision(.fractionLength(2))
+        static func == (lhs: borrowing Self, rhs: borrowing Self) -> Bool {
+            lhs.title == rhs.title && lhs.value.formatted(format) == rhs.value.formatted(format)
+        }
+        var title: String
+        @Binding var value: Float
+        var body: some View {
+            TextField(title, value: $value, format: Self.format)
+        }
     }
 
     private func field(_ title: String, value: Binding<Float>) -> some View {
-        TextField(title, value: value, format: .number.precision(.fractionLength(2)))
+        FormattedField(title: title, value: value)
             .frame(width: 50)
     }
 
