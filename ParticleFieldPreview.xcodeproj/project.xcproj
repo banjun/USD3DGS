@@ -33,12 +33,6 @@
       ],
     }, {
       "kind": "group",
-      "name": "Frameworks",
-      "children": [
-        { "path": "<DEVELOPER>/Library/Frameworks/Quartz.framework" },
-      ],
-    }, {
-      "kind": "group",
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/ParticleFieldPreview.app", "id": "6341DF68309C5A3000FFDF70", "type": "wrapper.application", "index": false },

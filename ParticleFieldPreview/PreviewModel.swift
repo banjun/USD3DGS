@@ -144,8 +144,13 @@ import Spatial
         isLoading = false
     }
 
+    @ObservationIgnored private var dragGestureState: Transform?
+
     func createEntities() async {
         NSLog("%@", "\(#function), usds.count = \(usds.count)")
+
+        let existingEntities = root.children.filter {usds.map(\.url.lastPathComponent).contains($0.name)}
+
         root.children.removeAll()
         root.addChild(axes)
         root.addChild(pointCloudRendererTextureBoardContainer)
@@ -155,9 +160,13 @@ import Spatial
 
         for usd in usds {
             for splatPrim in usd.splatPrims {
-                let e = Entity()
-                e.name = usd.url.lastPathComponent
-                e.transform = splatPrim.prim.originFromPrimTransform()
+                let name = usd.url.lastPathComponent
+                let e = existingEntities.first {$0.name == name} ?? {
+                    let e = Entity()
+                    e.name = name
+                    e.transform = splatPrim.prim.originFromPrimTransform()
+                    return e
+                }()
                 root.addChild(e)
 
                 do {
@@ -166,7 +175,16 @@ import Spatial
                     }.value
                     e.components.set(c)
 #if !targetEnvironment(simulator)
-                    e.components.set(try GaussianSplatComponent(c))
+                    e.components.set(InputTargetComponent(allowedInputTypes: .indirect))
+                    var extent: SIMD3<Float> = .init(repeating: 0.1)
+                    if let extents = splatPrim.extent, !extents.isEmpty {
+                        // assuming centered
+                        extent.x = extents.map(\.x).max()! - extents.map(\.x).min()!
+                        extent.y = extents.map(\.y).max()! - extents.map(\.y).min()!
+                        extent.z = extents.map(\.z).max()! - extents.map(\.z).min()!
+                    }
+                    e.components.set(CollisionComponent(shapes: [.generateBox(size: extent)], isStatic: true))
+                    e.components.set(HoverEffectComponent())
 #endif
                 } catch _ {
                     e.addChild(ModelEntity(mesh: .generateBox(size: 0.05))) // error box
@@ -392,7 +410,43 @@ import Spatial
         }
     }
 
-    func cameraControlGesture(_ gestureState: GestureState<Transform?>, orbitSensitivity: Float = 0.005) -> some Gesture {
+    var controlType: ControlType = .orbit
+    enum ControlType: String, Hashable, Identifiable, CaseIterable {
+        var id: String {rawValue}
+        case select
+        case orbit
+        case flip
+
+        var systemImage: String {
+            switch self {
+            case .select: "pointer.arrow.click"
+            case .orbit: "rotate.3d"
+            case .flip: "arrow.trianglehead.up.and.down.righttriangle.up.righttriangle.down"
+            }
+        }
+    }
+
+#if !os(visionOS)
+    func selectGesture(_ gestureState: GestureState<Transform?>) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global).targetedToAnyEntity().updating(gestureState) { value, state, transaction in
+            if state == nil {
+                state = value.entity.transform
+            }
+            let cameraPlane = matrix_identity_float4x4 // TODO
+            guard let location3D = value.unproject(value.location, from: .global, to: .scene, ontoPlane: cameraPlane),
+                  let startLocation3D = value.unproject(value.startLocation, from: .global, to: .scene, ontoPlane: cameraPlane) else { return }
+            value.entity.transform = Transform(matrix: Transform(translation: location3D - startLocation3D).matrix * state!.matrix)
+        }
+        .exclusively(before: MagnifyGesture(minimumScaleDelta: 0).targetedToAnyEntity().updating(gestureState) { value, state, transaction in
+            if state == nil {
+                state = value.entity.transform
+            }
+            value.entity.transform = Transform(matrix: state!.matrix * Transform(scale: .init(repeating: Float(value.magnification))).matrix)
+        })
+    }
+#endif
+
+    func orbitGesture(_ gestureState: GestureState<Transform?>, orbitSensitivity: Float = 0.005) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global).updating(gestureState) { [weak self] value, state, transaction in
             guard let self else { return }
             if state == nil {
@@ -412,7 +466,11 @@ import Spatial
             let originFromCamera = originFromTarget * cameraFromTarget.inverse
             mainCamera.transform = Transform(matrix: originFromCamera)
         }
-        .exclusively(before: MagnifyGesture(minimumScaleDelta: 0).updating(gestureState) { [weak self] value, state, transaction in
+        .exclusively(before: cameraZoomGesture(gestureState))
+    }
+
+    func cameraZoomGesture(_ gestureState: GestureState<Transform?>) -> some Gesture {
+        MagnifyGesture(minimumScaleDelta: 0).updating(gestureState) { [weak self] value, state, transaction in
             guard let self else { return }
             if state == nil {
                 state = mainCamera.transform
@@ -423,7 +481,21 @@ import Spatial
             var transform = state!
             transform.translation = state!.translation + forward * dolly
             mainCamera.transform = transform
-        })
+        }
+    }
+
+    private var flipAnimation: (AnimationPlaybackController, FromToByAnimation<Transform>)?
+    func flipGesture(_ gestureState: GestureState<Transform?>) -> some Gesture {
+        TapGesture().targetedToAnyEntity().onEnded { [weak self] value in
+            guard let self else { return }
+            flipAnimation?.0.stop()
+            let from = (flipAnimation?.0.isComplete == false ? flipAnimation?.1.toValue : nil) ?? value.entity.transform
+            let to = Transform(matrix: from.matrix * Transform(rotation: .init(angle: .pi, axis: [1, 0, 0])).matrix)
+
+            let a = FromToByAnimation(from: from, to:to, duration: 0.2, timing: .easeOut, bindTarget: .transform)
+            flipAnimation = (value.entity.playAnimation(try! .generate(with: a)), a)
+        }
+        .exclusively(before: cameraZoomGesture(gestureState))
     }
 
     func twoFingerScrollGesture(sensitivity: Float = 0.005) -> (CGSize) -> Void {
