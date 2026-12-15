@@ -25,6 +25,7 @@ struct PerspectiveCameraParametersView: View {
                 }
             }
             .monospacedDigit()
+            .padding(.bottom)
         }
     }
 }

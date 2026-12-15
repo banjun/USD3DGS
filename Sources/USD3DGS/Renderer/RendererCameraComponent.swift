@@ -25,6 +25,16 @@ public struct RendererCameraComponent: Component, Equatable {
     }
 
     public var renderTarget: RenderTarget
+    // TODO: migrate to MetalRenderTarget.RenderingTargetComponent
+    public struct RenderingTargetComponent: Component {
+        public enum Blending {
+            case over
+            case preMultiplied
+    #if !targetEnvironment(simulator)
+            case preMultipliedFrontToBack
+    #endif
+        }
+    }
     public var renderTargetTexture: LowLevelTexture? {
         get {renderTarget.texture}
         set {renderTarget.texture = newValue}
@@ -32,9 +42,11 @@ public struct RendererCameraComponent: Component, Equatable {
     public struct RenderTarget: Hashable {
         /// automatically created by the renderer when needed
         public var texture: LowLevelTexture?
+        public var renderPipelineState: (any MTLRenderPipelineState)?
 
-        public init(texture: LowLevelTexture? = nil) {
+        public init(texture: LowLevelTexture? = nil, renderPipelineState: (any MTLRenderPipelineState)? = nil) {
             self.texture = texture
+            self.renderPipelineState = renderPipelineState
         }
         public func hash(into hasher: inout Hasher) {
             if let texture {
@@ -44,7 +56,7 @@ public struct RendererCameraComponent: Component, Equatable {
             }
         }
         public static func == (lhs: borrowing RenderTarget, rhs: borrowing RenderTarget) -> Bool {
-            lhs.texture === rhs.texture
+            lhs.texture === rhs.texture && lhs.renderPipelineState === rhs.renderPipelineState
         }
     }
 

@@ -23,42 +23,34 @@ import QuartzCore
     private var realitykitContext = RealitykitContext()
     nonisolated public struct RealitykitContext {
         var entities: [Entity] = []
-        struct Entity {
+        nonisolated struct Entity {
             var id: RealityKit.Entity.ID
             var originFromEntity: simd_float4x4
             var component: CompatibleGaussianSplatResourceComponent // NOTE: underlying LowLevelBuffer is not sendable. mutating during rendering may lead to a data-race or a race-condition
         }
 
         var cameras: [Camera] = []
-        struct Camera {
+        nonisolated struct Camera {
+            var id: RealityKit.Entity.ID
             var component: RendererCameraComponent
         }
     }
 
-    
-
-    nonisolated private let _maxPointsPerEntity = Mutex<Int>(10_000)
-    public var maxPointsPerEntity: Int {
-        get {_maxPointsPerEntity.withLock {$0}}
-        set {_maxPointsPerEntity.withLock {$0 = newValue}}
+    /// frontToBack is faster, because early cut for almost opaque value, reducing overdraw around 30%
+    nonisolated let sortOrder: Order
+    public enum Order: Sendable {
+        case backToFront
+#if !targetEnvironment(simulator)
+        case frontToBack
+#endif
     }
-
-    nonisolated private let _randomSample = Mutex<Bool>(true)
-    public var randomSample: Bool {
-        get {_randomSample.withLock {$0}}
-        set {_randomSample.withLock {$0 = newValue}}
-    }
-
-    nonisolated private let _isScaleAndRotationEnabled = Mutex<Bool>(true)
-    public var isScaleAndRotationEnabled: Bool {
-        get {_isScaleAndRotationEnabled.withLock {$0}}
-        set {_isScaleAndRotationEnabled.withLock {$0 = newValue}}
-    }
-
-    nonisolated private let _circleRadius = Mutex<Float>(1)
-    public var circleRadius: Float {
-        get {_circleRadius.withLock {$0}}
-        set {_circleRadius.withLock {$0 = newValue}}
+    var blending: RendererCameraComponent.RenderingTargetComponent.Blending {
+        switch sortOrder {
+        case .backToFront: .preMultiplied
+#if !targetEnvironment(simulator)
+        case .frontToBack: .preMultipliedFrontToBack
+#endif
+        }
     }
 
     nonisolated private let _gpuCommandBufferDuration = Mutex<Duration>(.zero)
@@ -67,14 +59,95 @@ import QuartzCore
         set {_gpuCommandBufferDuration.withLock {$0 = newValue}}
     }
 
-    public init() {
+    // should match with metal file
+    struct VertexUniforms {
+        var worldFromModel: float4x4
+        var shStride: UInt16
+        var projection: (matrix_float4x4, matrix_float4x4)
+        var viewFromWorld: (matrix_float4x4, matrix_float4x4)
+        var viewFromModel: (matrix_float4x4, matrix_float4x4)
+        var modelFromView: (matrix_float4x4, matrix_float4x4)
+        var renderingOptions: UInt32
+        var cutoffAlpha: Float
+        var isLinear: Bool
+    }
+    nonisolated let _fragmentUniforms: Mutex<FragmentUniforms> = .init(.init(cutoffAlpha: 0.001, sharpen: 0.99))
+    public var fragmentUniforms: FragmentUniforms {
+        get {_fragmentUniforms.withLock {$0}}
+        set {_fragmentUniforms.withLock {$0 = newValue}}
+    }
+    // should match with metal file
+    public struct FragmentUniforms: Hashable, Sendable {
+        public var cutoffAlpha: Float // = 0 ~ 0.005;
+        public var sharpen: Float // = 0.85 ~ 1;
+    }
+
+    nonisolated let _renderingOptions: Mutex<RenderingOptions> = .init(.all)
+    public var renderingOptions: RenderingOptions {
+        get {_renderingOptions.withLock {$0}}
+        set {_renderingOptions.withLock {$0 = newValue}}
+    }
+    public struct RenderingOptions: OptionSet, Hashable, Sendable {
+        public var rawValue: UInt32
+        public init(rawValue: UInt32) {
+            self.rawValue = rawValue
+        }
+        public static let sh0 = Self(rawValue: 1 << 0)
+        public static let sh1 = Self(rawValue: 1 << 1)
+        public static let sh2 = Self(rawValue: 1 << 2)
+        public static let sh3 = Self(rawValue: 1 << 3)
+        public static let all: RenderingOptions = [.sh0, .sh1, .sh2, .sh3]
+    }
+
+    nonisolated let _minimumSortTimeInterval: Mutex<TimeInterval> = .init(10)
+    public var minimumSortTimeInterval: TimeInterval {
+        get {_minimumSortTimeInterval.withLock {$0}}
+        set {_minimumSortTimeInterval.withLock {$0 = newValue}}
+    }
+    nonisolated let _minimumSortAngleDot: Mutex<Float> = .init(cos(.pi / 32))
+    public var minimumSortAngleDot: Float {
+        get {_minimumSortAngleDot.withLock {$0}}
+        set {_minimumSortAngleDot.withLock {$0 = newValue}}
+    }
+
+    struct ThreadLocalCache {
+        /// entity×view dependent cache values
+        var values: [Key: Value] = [:]
+        struct Key: Hashable {
+            var entityID: RealityKit.Entity.ID
+            var cameraID: RealityKit.Entity.ID
+        }
+        struct Value {
+            var lastUsed: Date = .distantPast
+
+            var importanceOrderedIndices: [UInt32] = []
+            var sortedIndices: LowLevelBuffer?
+            var sorter: CPURadixSorter?
+            var lastSorted: (date: Date, viewFromModel: simd_float4x4, indices: [UInt32]) = (.distantPast, .init(diagonal: .one), [])
+            var minimumSortTimeInterval: TimeInterval? // for nil, use renderer setting
+            var minimumSortAngleDot: Float? // for nil, use renderer setting
+
+            var sigmaModelBuffer: LowLevelBuffer?
+            var needsUpdateSigmaWorldBuffer: Bool = true
+        }
+    }
+
+    public init(sortOrder: Order? = nil) {
+        self.sortOrder = sortOrder ?? {
+#if !targetEnvironment(simulator)
+            .frontToBack
+#else
+            .backToFront
+#endif
+        }()
     }
 
     public func updateRealityKitContext(scene: RealityKit.Scene) -> RealitykitContext {
         realitykitContext.entities = scene.performQuery(EntityQuery(where: .has(CompatibleGaussianSplatResourceComponent.self))).filter(\.isEnabledInHierarchy).map { e in
             RealitykitContext.Entity(id: e.id,
                                      originFromEntity: e.transformMatrix(relativeTo: nil),
-                                     component: e.components[CompatibleGaussianSplatResourceComponent.self]!)
+                                     component: e.components[CompatibleGaussianSplatResourceComponent.self]!,
+            )
         }
         realitykitContext.cameras = scene.performQuery(EntityQuery(where: .has(CameraComponent.self))).filter(\.isEnabledInHierarchy).map { e in
             let oldC = e.components[CameraComponent.self]!.value
@@ -89,7 +162,7 @@ import QuartzCore
                 || c.renderTargetTexture?.descriptor.height != c.renderTargetTextureSize.y {
                 NSLog("%@", "creating texture for \(e.id), c.views.count = \( c.views.count)")
                 if c.views.count > 0 {
-                    c.renderTargetTexture = try! LowLevelTexture(descriptor: {
+                    let renderTargetTexture = try! LowLevelTexture(descriptor: {
                         var d = LowLevelTexture.Descriptor()
                         d.arrayLength = c.views.count
                         d.textureType = .type2DArray
@@ -100,9 +173,70 @@ import QuartzCore
                         d.textureUsage = [.renderTarget, .shaderRead]
                         return d
                     }())
+                    c.renderTargetTexture = renderTargetTexture
+                    c.renderTarget.renderPipelineState = {
+                        let d = MTLRenderPipelineDescriptor()
+                        d.inputPrimitiveTopology = .triangle
+                        let device = MTLCreateSystemDefaultDevice()!
+                        if device.supportsVertexAmplificationCount(2) {
+                            d.maxVertexAmplificationCount = 2
+                        }
+                        let lib = device.makeBundleDefaultLibrary()!
+                        let fcs = {
+                            let fcs = MTLFunctionConstantValues()
+                            var isBackToFront = sortOrder == .backToFront
+                            fcs.setConstantValue(&isBackToFront, type: .bool, withName: "isBackToFront")
+                            var supports_render_target_array_index = true
+#if targetEnvironment(simulator)
+                            supports_render_target_array_index = false
+#endif
+                            fcs.setConstantValue(&supports_render_target_array_index, type: .bool, withName: "supports_render_target_array_index")
+                            return fcs
+                        }()
+                        d.vertexFunction = try! lib.makeFunction(name: "Compatible3DGSRenderer_vertexShader", constantValues: fcs)
+#if targetEnvironment(simulator)
+                        d.fragmentFunction = try! lib.makeFunction(name: "Compatible3DGSRenderer_fragmentShaderSim", constantValues: fcs)
+#else
+                        d.fragmentFunction = try! lib.makeFunction(name: "Compatible3DGSRenderer_fragmentShaderDevice", constantValues: fcs)
+#endif
+                        d.colorAttachments[0].pixelFormat = renderTargetTexture.descriptor.pixelFormat
+                        switch blending {
+                        case .over:
+                            d.colorAttachments[0].isBlendingEnabled = true
+                            d.colorAttachments[0].rgbBlendOperation = .add
+                            d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+                            d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+                            d.colorAttachments[0].alphaBlendOperation = .add
+                            d.colorAttachments[0].sourceAlphaBlendFactor = .one
+                            d.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+                        case .preMultiplied:
+                            d.colorAttachments[0].isBlendingEnabled = true
+                            d.colorAttachments[0].rgbBlendOperation = .add
+                            d.colorAttachments[0].sourceRGBBlendFactor = .one
+                            d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+                            d.colorAttachments[0].alphaBlendOperation = .add
+                            d.colorAttachments[0].sourceAlphaBlendFactor = .one
+                            d.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+#if !targetEnvironment(simulator)
+                        case .preMultipliedFrontToBack:
+                            // Simulator: Error Domain=CompilerError Code=2 "reading from a rendertarget is not supported
+                            // related to the [[color(0)]] arg at the fragment shader
+                            d.colorAttachments[0].isBlendingEnabled = true
+                            d.colorAttachments[0].rgbBlendOperation = .add
+                            d.colorAttachments[0].sourceRGBBlendFactor = .oneMinusDestinationAlpha
+                            d.colorAttachments[0].destinationRGBBlendFactor = .one
+                            d.colorAttachments[0].alphaBlendOperation = .add
+                            d.colorAttachments[0].sourceAlphaBlendFactor = .oneMinusDestinationAlpha
+                            d.colorAttachments[0].destinationAlphaBlendFactor = .one
+#endif
+                        }
+                        // -
+                        d.depthAttachmentPixelFormat = .invalid
+                        return try! device.makeRenderPipelineState(descriptor: d)
+                    }()
                 }
             }
-            return RealitykitContext.Camera(component: c)
+            return RealitykitContext.Camera(id: e.id, component: c)
         }
         return realitykitContext
     }
@@ -110,38 +244,11 @@ import QuartzCore
     public func startRenderLoop(device: any MTLDevice = MTLCreateSystemDefaultDevice()!, threadQoS: QualityOfService = .default, realityKitScene: RealityKit.Scene? = nil) {
         guard let commandQueue = device.makeCommandQueue() else { return }
         commandQueue.label = "Compatible3DGSRenderer"
-        guard let renderPipelineState: any MTLRenderPipelineState = try? device.makeRenderPipelineState(descriptor: {
-            let d = MTLRenderPipelineDescriptor()
-            d.inputPrimitiveTopology = .triangle
-            if device.supportsVertexAmplificationCount(2) {
-                d.maxVertexAmplificationCount = 2
-            }
-            let lib = device.makeBundleDefaultLibrary()!
-            d.vertexFunction = try! lib.makeFunction(name: "Compatible3DGSRenderer_vertexShader", constantValues: {
-                let fcs = MTLFunctionConstantValues()
-                var supports_render_target_array_index = true
-#if targetEnvironment(simulator)
-                supports_render_target_array_index = false
-#endif
-                fcs.setConstantValue(&supports_render_target_array_index, type: .bool, withName: "supports_render_target_array_index")
-                return fcs
-            }())
-            d.fragmentFunction = lib.makeFunction(name: "Compatible3DGSRenderer_fragmentShader")
-            d.colorAttachments[0].pixelFormat = .rgba16Float
-            d.colorAttachments[0].isBlendingEnabled = true
-            d.colorAttachments[0].rgbBlendOperation = .add
-            d.colorAttachments[0].alphaBlendOperation = .add
-            d.colorAttachments[0].sourceRGBBlendFactor = .one
-            d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-            d.colorAttachments[0].sourceAlphaBlendFactor = .one
-            d.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            return d
-        }()) else { return }
         renderThread = Thread { [weak self] in
             var threadLocalCache = ThreadLocalCache()
             while !Thread.current.isCancelled, let self {
                 autoreleasepool {
-                    self.renderFrame(device: device, commandQueue: commandQueue, renderPipelineState: renderPipelineState, realityKitScene: realityKitScene, threadLocalCache: &threadLocalCache)
+                    self.renderFrame(device: device, commandQueue: commandQueue, realityKitScene: realityKitScene, threadLocalCache: &threadLocalCache)
                 }
             }
         }
@@ -153,11 +260,7 @@ import QuartzCore
         renderThread = nil
     }
 
-    struct ThreadLocalCache {
-        var indicesBuffer: [Entity.ID: LowLevelBuffer] = [:]
-    }
-
-    nonisolated private func renderFrame(device: any MTLDevice, commandQueue: any MTLCommandQueue, renderPipelineState: any MTLRenderPipelineState, realityKitScene: RealityKit.Scene?, threadLocalCache: inout ThreadLocalCache) {
+    nonisolated private func renderFrame(device: any MTLDevice, commandQueue: any MTLCommandQueue, realityKitScene: RealityKit.Scene?, threadLocalCache: inout ThreadLocalCache) {
         // TODO: some appropriate sleep
         Thread.sleep(forTimeInterval: 0.01)
 
@@ -175,12 +278,15 @@ import QuartzCore
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
         defer {commandBuffer.commit()}
 
+        let minimumSortTimeInterval = _minimumSortTimeInterval.withLock {$0}
+        let minimumSortAngleDot = _minimumSortAngleDot.withLock {$0}
+
         for (camera, texture) in cameraAndTextures {
             guard let texture else { continue }
             let views = camera.component.views
             let viewCount = views.count
-            guard viewCount >= 1 else { return }
-
+            guard viewCount >= 1 else { continue }
+            guard let renderPipelineState = camera.component.renderTarget.renderPipelineState else { continue }
             guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: {
                 let d = MTLRenderPassDescriptor()
 #if !targetEnvironment(simulator)
@@ -191,93 +297,155 @@ import QuartzCore
                 d.colorAttachments[0].storeAction = .store
                 d.colorAttachments[0].clearColor = .init(red: 0, green: 0, blue: 0, alpha: 0)
                 return d
-            }()) else { return }
+            }()) else { continue }
             defer {encoder.endEncoding()}
 
-            encoder.setRenderPipelineState(renderPipelineState)
+            var vertexUniforms = VertexUniforms(
+                worldFromModel: .init(diagonal: .one), // fill for each entity
+                shStride: 16, // should be taken from GaussianSplatBuffersComponent
+                projection: (views.first!.projectionFromView,
+                             views.last!.projectionFromView),
+                viewFromWorld: (views.first!.viewFromOrigin,
+                                views.last!.viewFromOrigin),
+                viewFromModel: (.init(diagonal: .one), // fill for each entity
+                                .init(diagonal: .one)), // fill for each entity
+                modelFromView: (.init(diagonal: .one), // fill for each entity
+                                .init(diagonal: .one)), // fill for each entity
+                renderingOptions: _renderingOptions.withLock {$0}.rawValue,
+                cutoffAlpha: 0,
+                isLinear: true, // fill for each entity
+            )
+            var fragmentUniforms = _fragmentUniforms.withLock {$0}
 
-#if !targetEnvironment(simulator)
-            if device.supportsVertexAmplificationCount(viewCount) {
-                // Simulator emits: invalid usage because device does not support vertex amplification.
-                encoder.setVertexAmplificationCount(viewCount, viewMappings: nil)
+            // cleanup thread local cache, based on last access
+            let now = Date()
+            defer {
+                threadLocalCache.values.filter {now.timeIntervalSince($1.lastUsed) > 1}.keys.forEach {
+                    threadLocalCache.values.removeValue(forKey: $0)
+                }
             }
-#endif
-
-            let validEntityIDs = entities.map(\.id)
-            threadLocalCache.indicesBuffer = threadLocalCache.indicesBuffer.filter {validEntityIDs.contains($0.key)}
 
             for entity in entities {
+                var cache = threadLocalCache.values[.init(entityID: entity.id, cameraID: camera.id)] ?? .init()
+                cache.lastUsed = Date()
+                defer {threadLocalCache.values[.init(entityID: entity.id, cameraID: camera.id)] = cache}
+
                 let bufferResource = entity.component.bufferResource
-                let allPointsCount = entity.component.bufferResource.count
-                let circleCount = min(_maxPointsPerEntity.withLock(\.self), allPointsCount)
+                let splatCount = entity.component.bufferResource.count
 
-                // use random indices sampling circleCount from allPointCount
-                let indicesMemoryCapacity = (MemoryLayout<UInt32>.stride * circleCount + 15) & ~15
-                if (threadLocalCache.indicesBuffer[entity.id]?.descriptor.capacity ?? 0) != indicesMemoryCapacity {
-                    do {
-                        threadLocalCache.indicesBuffer[entity.id] = try LowLevelBuffer(descriptor: .init(capacity: indicesMemoryCapacity))
-                    } catch {
-                        NSLog("%@", "cannot create LowLevelBuffer: indicesMemoryCapacity = \(indicesMemoryCapacity)")
-                        continue
+                let worldFromModel = entity.originFromEntity
+                vertexUniforms.worldFromModel = worldFromModel
+                let modelFromWorld = worldFromModel.inverse
+                vertexUniforms.viewFromModel = (vertexUniforms.viewFromWorld.0 * worldFromModel,
+                                                vertexUniforms.viewFromWorld.1 * worldFromModel)
+                vertexUniforms.modelFromView = (modelFromWorld * vertexUniforms.viewFromWorld.0.inverse,
+                                          modelFromWorld * vertexUniforms.viewFromWorld.1.inverse)
+                let viewFromModel = vertexUniforms.viewFromModel.0
+
+                vertexUniforms.shStride = UInt16(bufferResource.sphericalHarmonics.degree + 1) * UInt16(bufferResource.sphericalHarmonics.degree + 1)
+                vertexUniforms.cutoffAlpha = _fragmentUniforms.withLock {$0}.cutoffAlpha
+                vertexUniforms.isLinear = entity.component.isLinear
+
+                // MARK: - Sigma (RSStRt)
+                let sigmaModelBufferCapacity = Int(MemoryLayout<float3x3>.stride * Int(splatCount) + 15) & ~15
+                if (cache.sigmaModelBuffer?.descriptor.capacity ?? 0) < sigmaModelBufferCapacity {
+                    cache.sigmaModelBuffer = try! LowLevelBuffer(descriptor: .init(capacity: sigmaModelBufferCapacity))
+                }
+                let sigmaModelBuffer: any MTLBuffer
+                if cache.needsUpdateSigmaWorldBuffer {
+                    cache.needsUpdateSigmaWorldBuffer = false
+                    sigmaModelBuffer = cache.sigmaModelBuffer!.replace(using: commandBuffer)
+                    bufferResource.scale.buffer.withUnsafeBytes {
+                        let scales = $0.assumingMemoryBound(to: Float.self)
+                        bufferResource.rotation.buffer.withUnsafeBytes {
+                            let rotations = $0.assumingMemoryBound(to: Float.self)
+                            cache.sigmaModelBuffer!.withUnsafeMutableBytes {
+                                let sigmaModels = $0.assumingMemoryBound(to: float3x3.self)
+                                for i in 0..<splatCount {
+                                    let q = simd_quatf(ix: rotations[i * 4 + 1], iy: rotations[i * 4 + 2], iz: rotations[i * 4 + 3], r: rotations[i * 4 + 0]).normalized // PLY: rot = (w, x, y, z)
+                                    let r = float3x3(q)
+                                    let s: float3x3
+                                    if vertexUniforms.isLinear {
+                                        s = float3x3(diagonal: [scales[i * 3 + 0], scales[i * 3 + 1], scales[i * 3 + 2]])
+                                    } else {
+                                        s = float3x3(diagonal: exp([scales[i * 3 + 0], scales[i * 3 + 1], scales[i * 3 + 2]]))
+                                    }
+                                    sigmaModels[i] = r * s * s * r.transpose // Sigma = SigmaModel, as R and S is in Model space
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    sigmaModelBuffer = cache.sigmaModelBuffer!.read(using: commandBuffer)
+                }
+                // MARK: - Sort
+                let indicesCapacity = (MemoryLayout<UInt32>.stride * splatCount + 15) & ~15
+                if (cache.sortedIndices?.descriptor.capacity ?? 0) < indicesCapacity {
+                    cache.sortedIndices = try! LowLevelBuffer(descriptor: .init(capacity: indicesCapacity))
+                }
+                let sortedIndices: any MTLBuffer
+
+                // filter by importance
+                if cache.importanceOrderedIndices.count != UInt32(splatCount) {
+                    cache.importanceOrderedIndices = Array(0..<UInt32(splatCount))
+                    bufferResource.opacity.buffer.withUnsafeBytes {
+                        let opacityBuffer = $0.assumingMemoryBound(to: Float.self)
+                        cache.importanceOrderedIndices.sort {opacityBuffer[Int($0)] > opacityBuffer[Int($1)]}
                     }
                 }
-                guard let indicesBuffer = threadLocalCache.indicesBuffer[entity.id] else { continue }
-                indicesBuffer.withUnsafeMutableBytes {
-                    // TODO: buffer can be reused within next several frames, not generating every frame
-                    let dst = $0.assumingMemoryBound(to: UInt32.self)
-                    let randomSample = self._randomSample.withLock {$0}
-                    if randomSample {
-                        let rg = CycleWalkingLCGPermutation(maxValue: UInt32(allPointsCount))
-                        for i in 0..<circleCount {
-                            dst[i] = rg.permute(UInt32(i))
-                        }
-                    } else {
-                        for i in 0..<circleCount {
-                            dst[i] = UInt32(i)
+                let splatIndices = Array(cache.importanceOrderedIndices.prefix(Int(splatCount)))
+
+                let now = Date()
+                let dotDistance = min(dot(normalize(cache.lastSorted.viewFromModel * SIMD4<Float>(0, 0, 1, 0)),
+                                          normalize(viewFromModel * SIMD4<Float>(0, 0, 1, 0))),
+                                      dot(normalize(cache.lastSorted.viewFromModel * SIMD4<Float>(0, 1, 0, 0)),
+                                          normalize(viewFromModel * SIMD4<Float>(0, 1, 0, 0))))
+                // NSLog("%@", "dotDistance = \(dotDistance)")
+                if now.timeIntervalSince(cache.lastSorted.date) >= (cache.minimumSortTimeInterval ?? minimumSortTimeInterval) ||
+                    dotDistance <= (cache.minimumSortAngleDot ?? minimumSortAngleDot) ||
+                    cache.lastSorted.indices != splatIndices {
+                    cache.lastSorted = (now, viewFromModel, splatIndices)
+
+                    // sort partial indices
+                    if cache.sorter?.capacity != Int(splatCount) {
+                        cache.sorter = CPURadixSorter(capacity: Int(splatCount), order: {
+                            switch sortOrder {
+                            case .backToFront: .backToFront
+    #if !targetEnvironment(simulator)
+                            case .frontToBack: .frontToBack
+    #endif
+                            }
+                        }())
+                    }
+                    sortedIndices = cache.sortedIndices!.replace(using: commandBuffer)
+                    bufferResource.position.buffer.withUnsafeBytes { p in
+                        cache.sortedIndices?.withUnsafeMutableBytes { s in
+                            splatIndices.withUnsafeBufferPointer { i in
+                                cache.sorter?.sort(indices: i, posPtr: p.assumingMemoryBound(to: Float.self), viewFromModel: viewFromModel, outPtr: s.assumingMemoryBound(to: UInt32.self))
+                            }
                         }
                     }
+                } else {
+                    sortedIndices = cache.sortedIndices!.read(using: commandBuffer)
                 }
 
-                struct VertexUniforms {
-                    var originFromModel: float4x4
-                    var modelFromOrigin: float4x4
-                    var viewFromOrigin: (float4x4, float4x4)
-                    var originFromView: (float4x4, float4x4)
-                    var projectionFromView: (float4x4, float4x4)
-                    var circleSegments: UInt32 = 16
-                    var circleRadius: Float = 1
-                    var isScaleAndRotationEnabled: Bool = true
+                // MARK: - Bind
+                encoder.setRenderPipelineState(renderPipelineState)
+    #if !targetEnvironment(simulator)
+                if device.supportsVertexAmplificationCount(viewCount) {
+                    // Simulator emits: invalid usage because device does not support vertex amplification.
+                    encoder.setVertexAmplificationCount(viewCount, viewMappings: nil)
                 }
-                var vertexUniforms = VertexUniforms(
-                    originFromModel: entity.originFromEntity,
-                    modelFromOrigin: entity.originFromEntity.inverse,
-                    viewFromOrigin: (views.first!.viewFromOrigin,
-                                     views.last!.viewFromOrigin),
-                    originFromView: (views.first!.viewFromOrigin.inverse,
-                                     views.last!.viewFromOrigin.inverse),
-                    projectionFromView: (views.first!.projectionFromView,
-                                         views.last!.projectionFromView),
-                    circleRadius: _circleRadius.withLock {$0},
-                    isScaleAndRotationEnabled: _isScaleAndRotationEnabled.withLock {$0},
-                )
+    #endif
                 encoder.setVertexBytes(&vertexUniforms, length: MemoryLayout.stride(ofValue: vertexUniforms), index: 0)
-
-                struct FragmentUniforms {
-                    var shStride: UInt32
-                }
-                var fragmentUniforms = FragmentUniforms(shStride: UInt32(bufferResource.sphericalHarmonics.degree + 1) * UInt32(bufferResource.sphericalHarmonics.degree + 1))
+                encoder.setVertexBuffer(bufferResource.position.buffer.read(using: commandBuffer), offset: 0, index: 1)
+                encoder.setVertexBuffer(sigmaModelBuffer, offset: 0, index: 2)
+                encoder.setVertexBuffer(bufferResource.sphericalHarmonics.bufferDescriptor.buffer.read(using: commandBuffer), offset: 0, index: 3)
+                encoder.setVertexBuffer(bufferResource.opacity.buffer.read(using: commandBuffer), offset: 0, index: 4)
+                encoder.setVertexBuffer(sortedIndices, offset: 0, index: 5)
                 encoder.setFragmentBytes(&fragmentUniforms, length: MemoryLayout.stride(ofValue: fragmentUniforms), index: 0)
 
-                // set buffers ignoring scale & rotation to keep the renderer simple example
-                encoder.setVertexBuffer(bufferResource.position.buffer.read(using: commandBuffer), offset: 0, index: 1)
-                encoder.setVertexBuffer(indicesBuffer.read(using: commandBuffer), offset: 0, index: 2)
-                encoder.setVertexBuffer(bufferResource.scale.buffer.read(using: commandBuffer), offset: 0, index: 3)
-                encoder.setVertexBuffer(bufferResource.rotation.buffer.read(using: commandBuffer), offset: 0, index: 4)
-                encoder.setFragmentBuffer(bufferResource.opacity.buffer.read(using: commandBuffer), offset: 0, index: 2)
-                encoder.setFragmentBuffer(bufferResource.sphericalHarmonics.bufferDescriptor.buffer.read(using: commandBuffer), offset: 0, index: 3)
-
-                let verticesPerCircle = 2 * (Int(vertexUniforms.circleSegments) + 1)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: verticesPerCircle, instanceCount: circleCount)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: splatCount)
             }
         }
 

@@ -69,9 +69,29 @@ import Spatial
 
     var renderingOptions: RenderingOptions = .init() {didSet {updateRenderingOptions()}}
     struct RenderingOptions: Hashable {
-        var isRealityKit3DGSEnabled = true // only applicable for devices
-        var isCompatible3DGSEnabled = false // TODO
-        var isPointCloudEnabled = true
+        var isRealityKit3DGSEnabled = false // only applicable for devices
+        var isCompatible3DGSEnabled = true
+        var isPointCloudEnabled = false
+    }
+
+    var compatible3DGSOptions: Compatible3DGSOptions = .init() {
+        didSet {
+            compatible3DGSRenderer?.renderingOptions = compatible3DGSOptions.renderingOptions
+            compatible3DGSRenderer?.fragmentUniforms.cutoffAlpha = compatible3DGSOptions.cutoffAlpha
+            compatible3DGSRenderer?.fragmentUniforms.sharpen = compatible3DGSOptions.sharpen
+        }
+    }
+    func compatible3DGSOptionsRenderingOptionsBinding(_ o: Compatible3DGSRenderer.RenderingOptions) -> Binding<Bool> {
+        .init(get: {[weak self] in self?.compatible3DGSOptions.renderingOptions.contains(o) ?? false},
+              set: {[weak self] in
+            if $0 {self?.compatible3DGSOptions.renderingOptions.formUnion(o)}
+            else {self?.compatible3DGSOptions.renderingOptions.subtract(o)}
+        })
+    }
+    struct Compatible3DGSOptions: Hashable {
+        var renderingOptions: Compatible3DGSRenderer.RenderingOptions = .all
+        var cutoffAlpha: Float = 0.001 // = 0 ~ 0.005;
+        var sharpen: Float = 0.999 // = 0.85 ~ 1;
     }
 
     var pointCloudOptions: PointCloudOptions = .init() {
@@ -258,8 +278,6 @@ import Spatial
         if let compatible3DGSRendererTexture {
             compatible3DGSRendererTextureBoard = await textureBoard(texture2DArray: compatible3DGSRendererTexture)
             mainCamera.components.set(Compatible3DGSRenderer.CameraProjectionTargetComponent(value: .init(target: compatible3DGSRendererTextureBoard)))
-            self.boardExtentScale = boardExtentScale
-            self.showsBoardExtent = showsBoardExtent
         } else {
             compatible3DGSRendererTextureBoard = nil
             mainCamera.components.remove(Compatible3DGSRenderer.CameraProjectionTargetComponent.self)
@@ -268,12 +286,13 @@ import Spatial
         if let pointCloudRendererTexture {
             pointCloudRendererTextureBoard = await textureBoard(texture2DArray: pointCloudRendererTexture)
             mainCamera.components.set(PointCloudRenderer.CameraProjectionTargetComponent(value: .init(target: pointCloudRendererTextureBoard)))
-            self.boardExtentScale = boardExtentScale
-            self.showsBoardExtent = showsBoardExtent
         } else {
             pointCloudRendererTextureBoard = nil
             mainCamera.components.remove(PointCloudRenderer.CameraProjectionTargetComponent.self)
         }
+
+        self.boardExtentScale = boardExtentScale
+        self.showsBoardExtent = showsBoardExtent
     }
 
     func addCamera(transform: Transform, perspectiveCamera: PerspectiveCameraComponent = .init()) {

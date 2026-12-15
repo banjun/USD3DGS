@@ -97,16 +97,18 @@ struct ContentView: View {
         .onAppear {}
 #if !os(visionOS)
         .inspector(isPresented: $isInspectorPresented) {
-            GroupBox {
-                renderingOptions()
+            ScrollView(.vertical) {
+                GroupBox {
+                    renderingOptions()
+                }
+                .padding()
+                Divider()
+                files()
+                    .presentationDragIndicator(.visible)
+                    .presentationDetents([.large, .medium, .height(64)], selection: $inspectorDetent)
+                    .presentationBackgroundInteraction(.enabled)
+                    .frame(maxHeight: .infinity)
             }
-            .padding()
-            Divider()
-            files()
-                .presentationDragIndicator(.visible)
-                .presentationDetents([.large, .medium, .height(64)], selection: $inspectorDetent)
-                .presentationBackgroundInteraction(.enabled)
-                .frame(maxHeight: .infinity)
         }
 #endif
         .fileImporter(isPresented: $isFileImporterPresented, allowedContentTypes: [.usd, .usdz], allowsMultipleSelection: true) {
@@ -128,18 +130,35 @@ struct ContentView: View {
     @ViewBuilder func renderingOptions() -> some View {
         @Bindable var previewModel = previewModel
         VStack(alignment: .leading) {
-            Text("PointCloud Options").font(.caption)
+            Toggle("Show Board Extent", isOn: $previewModel.showsBoardExtent)
+            LabeledContent("Board Width", value: previewModel.boardExtentScale.x.formatted())
+            Slider(value: $previewModel.boardExtentScale.x, in: Float(0.1)...Float(10))
+            LabeledContent("Board Height", value: previewModel.boardExtentScale.y.formatted())
+            Slider(value: $previewModel.boardExtentScale.y, in: Float(0.1)...Float(10))
+
+            Divider()
+
+            Text("Compatible 3DGS Options").font(.subheadline)
+            HStack {
+                Toggle("SH0", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh0))
+                Toggle("SH1", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh1))
+                Toggle("SH2", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh2))
+                Toggle("SH3", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh3))
+            }
+            LabeledContent("Cutoff Alpha", value: previewModel.compatible3DGSOptions.cutoffAlpha.formatted())
+            Slider(value: $previewModel.compatible3DGSOptions.cutoffAlpha, in: Float(0)...Float(1))
+            LabeledContent("Sharpen", value: previewModel.compatible3DGSOptions.sharpen.formatted())
+            Slider(value: $previewModel.compatible3DGSOptions.sharpen, in: Float(0)...Float(1))
+
+            Divider()
+
+            Text("PointCloud Options").font(.subheadline)
             LabeledContent("Max Points", value: previewModel.pointCloudOptions.maxPoints.formatted())
             Slider(value: .init(get: {Float(previewModel.pointCloudOptions.maxPoints)}, set: {previewModel.pointCloudOptions.maxPoints = Int($0)}), in: Float(1)...Float(100_000))
             Toggle("Random Sample", isOn: $previewModel.pointCloudOptions.randomSample)
             LabeledContent("Circle Radius", value: previewModel.pointCloudOptions.circleRadius.formatted())
             Slider(value: $previewModel.pointCloudOptions.circleRadius, in: Float(0.01)...Float(10))
             Toggle("Scale & Rotation", isOn: $previewModel.pointCloudOptions.isScaleAndRotationEnabled)
-            Toggle("Show Board Extent", isOn: $previewModel.showsBoardExtent)
-            LabeledContent("Board Width", value: previewModel.boardExtentScale.x.formatted())
-            Slider(value: $previewModel.boardExtentScale.x, in: Float(0.1)...Float(10))
-            LabeledContent("Board Height", value: previewModel.boardExtentScale.y.formatted())
-            Slider(value: $previewModel.boardExtentScale.y, in: Float(0.1)...Float(10))
         }
     }
 
@@ -150,7 +169,7 @@ struct ContentView: View {
             } else {
                 VStack(alignment: .leading) {
                     Text("Entities").font(.caption)
-                    List(appModel.usds, id: \.url) { usd in
+                    ForEach(appModel.usds, id: \.url) { usd in
                         Text(usd.url.lastPathComponent).font(.headline)
                         VStack {
                             ForEach(usd.splatPrims, id: \.self) { splatPrim in
@@ -168,7 +187,7 @@ struct ContentView: View {
             if !appModel.errors.isEmpty {
                 VStack(alignment: .leading) {
                     Text("Load Errors").font(.caption)
-                    List(appModel.errors.enumerated(), id: \.offset) { offset, error in
+                    ForEach(appModel.errors.enumerated(), id: \.offset) { offset, error in
                         Text("❌ \(String(describing: error))")
                     }
                 }
@@ -227,7 +246,7 @@ struct ContentView: View {
                             previewModel.addCamera(transform: .init(translation: [0, 0, 5]))
                         }
                     }
-                    .frame(minHeight: 256)
+                    .frame(minHeight: 128)
                 }
                 .padding(.horizontal)
                 .padding(.bottom)
