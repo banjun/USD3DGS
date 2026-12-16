@@ -145,6 +145,7 @@ import QuartzCore
                 }
             }
         }
+        renderThread?.name = commandQueue.label
         renderThread?.qualityOfService = threadQoS
         renderThread?.start()
     }

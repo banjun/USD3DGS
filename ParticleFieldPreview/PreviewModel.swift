@@ -76,6 +76,7 @@ import Spatial
 
     var compatible3DGSOptions: Compatible3DGSOptions = .init() {
         didSet {
+            compatible3DGSRenderer?.maxSplatsPerEntity = compatible3DGSOptions.maxSplatsPerEntity
             compatible3DGSRenderer?.renderingOptions = compatible3DGSOptions.renderingOptions
             compatible3DGSRenderer?.fragmentUniforms.cutoffAlpha = compatible3DGSOptions.cutoffAlpha
             compatible3DGSRenderer?.fragmentUniforms.sharpen = compatible3DGSOptions.sharpen
@@ -89,6 +90,7 @@ import Spatial
         })
     }
     struct Compatible3DGSOptions: Hashable {
+        var maxSplatsPerEntity: Int = 10_000
         var renderingOptions: Compatible3DGSRenderer.RenderingOptions = .all
         var cutoffAlpha: Float = 0.001 // = 0 ~ 0.005;
         var sharpen: Float = 0.999 // = 0.85 ~ 1;
@@ -129,6 +131,7 @@ import Spatial
         axes.name = "axes"
         var axisMaterial = UnlitMaterial(color: .init(white: 0.5, alpha: 1))
         axisMaterial.faceCulling = .none
+        axisMaterial.writesDepth = false
         axes.addChild(ModelEntity(mesh: .generatePlane(width: 100, depth: 0.1), materials: [axisMaterial]))
         axes.addChild(ModelEntity(mesh: .generatePlane(width: 0.1, depth: 100), materials: [axisMaterial]))
 
@@ -233,7 +236,7 @@ import Spatial
                         try await CompatibleGaussianSplatResourceComponent(splatPrim: splatPrim)
                     }.value
                     e.components.set(c)
-#if !targetEnvironment(simulator)
+
                     e.components.set(InputTargetComponent(allowedInputTypes: .indirect))
                     var extent: SIMD3<Float> = .init(repeating: 0.1)
                     if let extents = splatPrim.extent, !extents.isEmpty {
@@ -242,8 +245,12 @@ import Spatial
                         extent.y = extents.map(\.y).max()! - extents.map(\.y).min()!
                         extent.z = extents.map(\.z).max()! - extents.map(\.z).min()!
                     }
-                    e.components.set(CollisionComponent(shapes: [.generateBox(size: extent)], isStatic: true))
+                    let collision = ShapeResource.generateBox(size: extent)
                     e.components.set(HoverEffectComponent())
+#if os(visionOS)
+                    ManipulationComponent.configureEntity(e, collisionShapes: [collision])
+#else
+                    e.components.set(CollisionComponent(shapes: [collision], isStatic: true))
 #endif
                 } catch _ {
                     e.addChild(ModelEntity(mesh: .generateBox(size: 0.05))) // error box
@@ -270,7 +277,7 @@ import Spatial
             var m = try! await ShaderGraphMaterial.unlit(texture2DArray: texture2DArray, premultipliedAlpha: true, rgbGamma: 2.2, edgeFalloff: 0.1)
             m.faceCulling = .none
             m.readsDepth = true
-            m.writesDepth = true
+            m.writesDepth = false
             rendererTextureBoard.model!.materials = [m]
             return rendererTextureBoard
         }
@@ -404,15 +411,14 @@ import Spatial
         init(scene: RealityKit.Scene) {}
         func update(context: SceneUpdateContext) {
             context.entities(matching: Self.query, updatingSystemWhen: .rendering).filter(\.isEnabledInHierarchy).forEach { e in
-                @MainActor func update(oldC: RendererCameraComponent) -> RendererCameraComponent {
+                @MainActor func update(oldC: RendererCameraComponent, target: Entity?) -> RendererCameraComponent {
                     var c = oldC
 
                     let originFromCamera = e.transformMatrix(relativeTo: nil)
                     let cameraFromOrigin = originFromCamera.inverse
 
-                    if let target = e.components[PointCloudRenderer.CameraProjectionTargetComponent.self]?.value.target,
-                       let billboard = target.components[CameraProjectionTargetBillboardComponent.self],
-                       target.isEnabledInHierarchy {
+                    if let target, target.isEnabledInHierarchy,
+                       let billboard = target.components[CameraProjectionTargetBillboardComponent.self] {
                         // camera has target billboard. project to the billboard
                         let lt = target.convert(transform: Transform(translation: billboard.lt), to: nil).translation
                         let lb = target.convert(transform: Transform(translation: billboard.lb), to: nil).translation
@@ -486,11 +492,13 @@ import Spatial
                 }
 
                 if let wrapper = e.components[Compatible3DGSRenderer.CameraComponent.self] {
-                    let c = update(oldC: wrapper.value)
+                    let target = e.components[Compatible3DGSRenderer.CameraProjectionTargetComponent.self]?.value.target
+                    let c = update(oldC: wrapper.value, target: target)
                     if c != wrapper.value {e.components.set(Compatible3DGSRenderer.CameraComponent(value: c))}
                 }
                 if let wrapper = e.components[PointCloudRenderer.CameraComponent.self] {
-                    let c = update(oldC: wrapper.value)
+                    let target = e.components[PointCloudRenderer.CameraProjectionTargetComponent.self]?.value.target
+                    let c = update(oldC: wrapper.value, target: target)
                     if c != wrapper.value {e.components.set(PointCloudRenderer.CameraComponent(value: c))}
                 }
             }

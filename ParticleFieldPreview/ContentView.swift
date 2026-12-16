@@ -139,6 +139,8 @@ struct ContentView: View {
             Divider()
 
             Text("Compatible 3DGS Options").font(.subheadline)
+            LabeledContent("Max Splats", value: previewModel.compatible3DGSOptions.maxSplatsPerEntity.formatted())
+            Slider(value: .init(get: {Float(previewModel.compatible3DGSOptions.maxSplatsPerEntity)}, set: {previewModel.compatible3DGSOptions.maxSplatsPerEntity = Int($0)}), in: Float(1)...Float(100_000))
             HStack {
                 Toggle("SH0", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh0))
                 Toggle("SH1", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh1))

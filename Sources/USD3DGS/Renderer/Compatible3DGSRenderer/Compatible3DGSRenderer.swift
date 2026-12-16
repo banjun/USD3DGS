@@ -99,6 +99,12 @@ import QuartzCore
         public static let all: RenderingOptions = [.sh0, .sh1, .sh2, .sh3]
     }
 
+    nonisolated let _maxSplatsPerEntity: Mutex<Int> = .init(10_000)
+    public var maxSplatsPerEntity: Int {
+        get {_maxSplatsPerEntity.withLock {$0}}
+        set {_maxSplatsPerEntity.withLock {$0 = newValue}}
+    }
+
     nonisolated let _minimumSortTimeInterval: Mutex<TimeInterval> = .init(10)
     public var minimumSortTimeInterval: TimeInterval {
         get {_minimumSortTimeInterval.withLock {$0}}
@@ -160,7 +166,7 @@ import QuartzCore
             if c.renderTargetTexture == nil
                 || c.renderTargetTexture?.descriptor.width != c.renderTargetTextureSize.x
                 || c.renderTargetTexture?.descriptor.height != c.renderTargetTextureSize.y {
-                NSLog("%@", "creating texture for \(e.id), c.views.count = \( c.views.count)")
+                NSLog("%@", "creating texture for \(e.id), c.views.count = \(c.views.count)")
                 if c.views.count > 0 {
                     let renderTargetTexture = try! LowLevelTexture(descriptor: {
                         var d = LowLevelTexture.Descriptor()
@@ -252,6 +258,7 @@ import QuartzCore
                 }
             }
         }
+        renderThread?.name = commandQueue.label
         renderThread?.qualityOfService = threadQoS
         renderThread?.start()
     }
@@ -278,6 +285,7 @@ import QuartzCore
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
         defer {commandBuffer.commit()}
 
+        let maxSplatsPerEntity = _maxSplatsPerEntity.withLock {$0}
         let minimumSortTimeInterval = _minimumSortTimeInterval.withLock {$0}
         let minimumSortAngleDot = _minimumSortAngleDot.withLock {$0}
 
@@ -331,7 +339,8 @@ import QuartzCore
                 defer {threadLocalCache.values[.init(entityID: entity.id, cameraID: camera.id)] = cache}
 
                 let bufferResource = entity.component.bufferResource
-                let splatCount = entity.component.bufferResource.count
+                let allSplatCount = entity.component.bufferResource.count
+                let splatCount = min(allSplatCount, maxSplatsPerEntity)
 
                 let worldFromModel = entity.originFromEntity
                 vertexUniforms.worldFromModel = worldFromModel
@@ -346,54 +355,21 @@ import QuartzCore
                 vertexUniforms.cutoffAlpha = _fragmentUniforms.withLock {$0}.cutoffAlpha
                 vertexUniforms.isLinear = entity.component.isLinear
 
-                // MARK: - Sigma (RSStRt)
-                let sigmaModelBufferCapacity = Int(MemoryLayout<float3x3>.stride * Int(splatCount) + 15) & ~15
-                if (cache.sigmaModelBuffer?.descriptor.capacity ?? 0) < sigmaModelBufferCapacity {
-                    cache.sigmaModelBuffer = try! LowLevelBuffer(descriptor: .init(capacity: sigmaModelBufferCapacity))
-                }
-                let sigmaModelBuffer: any MTLBuffer
-                if cache.needsUpdateSigmaWorldBuffer {
-                    cache.needsUpdateSigmaWorldBuffer = false
-                    sigmaModelBuffer = cache.sigmaModelBuffer!.replace(using: commandBuffer)
-                    bufferResource.scale.buffer.withUnsafeBytes {
-                        let scales = $0.assumingMemoryBound(to: Float.self)
-                        bufferResource.rotation.buffer.withUnsafeBytes {
-                            let rotations = $0.assumingMemoryBound(to: Float.self)
-                            cache.sigmaModelBuffer!.withUnsafeMutableBytes {
-                                let sigmaModels = $0.assumingMemoryBound(to: float3x3.self)
-                                for i in 0..<splatCount {
-                                    let q = simd_quatf(ix: rotations[i * 4 + 1], iy: rotations[i * 4 + 2], iz: rotations[i * 4 + 3], r: rotations[i * 4 + 0]).normalized // PLY: rot = (w, x, y, z)
-                                    let r = float3x3(q)
-                                    let s: float3x3
-                                    if vertexUniforms.isLinear {
-                                        s = float3x3(diagonal: [scales[i * 3 + 0], scales[i * 3 + 1], scales[i * 3 + 2]])
-                                    } else {
-                                        s = float3x3(diagonal: exp([scales[i * 3 + 0], scales[i * 3 + 1], scales[i * 3 + 2]]))
-                                    }
-                                    sigmaModels[i] = r * s * s * r.transpose // Sigma = SigmaModel, as R and S is in Model space
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    sigmaModelBuffer = cache.sigmaModelBuffer!.read(using: commandBuffer)
-                }
-                // MARK: - Sort
-                let indicesCapacity = (MemoryLayout<UInt32>.stride * splatCount + 15) & ~15
-                if (cache.sortedIndices?.descriptor.capacity ?? 0) < indicesCapacity {
-                    cache.sortedIndices = try! LowLevelBuffer(descriptor: .init(capacity: indicesCapacity))
-                }
-                let sortedIndices: any MTLBuffer
-
                 // filter by importance
-                if cache.importanceOrderedIndices.count != UInt32(splatCount) {
-                    cache.importanceOrderedIndices = Array(0..<UInt32(splatCount))
+                if cache.importanceOrderedIndices.count != UInt32(allSplatCount) {
+                    cache.importanceOrderedIndices = Array(0..<UInt32(allSplatCount))
                     bufferResource.opacity.buffer.withUnsafeBytes {
                         let opacityBuffer = $0.assumingMemoryBound(to: Float.self)
                         cache.importanceOrderedIndices.sort {opacityBuffer[Int($0)] > opacityBuffer[Int($1)]}
                     }
                 }
                 let splatIndices = Array(cache.importanceOrderedIndices.prefix(Int(splatCount)))
+
+                // MARK: - Sort
+                let indicesCapacity = (MemoryLayout<UInt32>.stride * splatCount + 15) & ~15
+                if (cache.sortedIndices?.descriptor.capacity ?? 0) < indicesCapacity {
+                    cache.sortedIndices = try! LowLevelBuffer(descriptor: .init(capacity: indicesCapacity))
+                }
 
                 let now = Date()
                 let dotDistance = min(dot(normalize(cache.lastSorted.viewFromModel * SIMD4<Float>(0, 0, 1, 0)),
@@ -417,7 +393,6 @@ import QuartzCore
                             }
                         }())
                     }
-                    sortedIndices = cache.sortedIndices!.replace(using: commandBuffer)
                     bufferResource.position.buffer.withUnsafeBytes { p in
                         cache.sortedIndices?.withUnsafeMutableBytes { s in
                             splatIndices.withUnsafeBufferPointer { i in
@@ -425,8 +400,39 @@ import QuartzCore
                             }
                         }
                     }
-                } else {
-                    sortedIndices = cache.sortedIndices!.read(using: commandBuffer)
+                }
+
+                // MARK: - Sigma (RSStRt)
+                let sigmaModelBufferCapacity = Int(MemoryLayout<float3x3>.stride * Int(allSplatCount) + 15) & ~15
+                if (cache.sigmaModelBuffer?.descriptor.capacity ?? 0) < sigmaModelBufferCapacity {
+                    cache.sigmaModelBuffer = try! LowLevelBuffer(descriptor: .init(capacity: sigmaModelBufferCapacity))
+                }
+                if cache.needsUpdateSigmaWorldBuffer {
+                    cache.needsUpdateSigmaWorldBuffer = false
+                    bufferResource.scale.buffer.withUnsafeBytes {
+                        let scales = $0.assumingMemoryBound(to: Float.self)
+                        bufferResource.rotation.buffer.withUnsafeBytes {
+                            let rotations = $0.assumingMemoryBound(to: Float.self)
+                            //                            cache.sortedIndices?.withUnsafeBytes {
+                            //                                let sortedIndices = $0.assumingMemoryBound(to: UInt32.self)
+                            cache.sigmaModelBuffer!.withUnsafeMutableBytes {
+                                let sigmaModels = $0.assumingMemoryBound(to: float3x3.self)
+                                for i in 0..<allSplatCount {
+                                    let si = i
+                                    let q = simd_quatf(ix: rotations[si * 4 + 1], iy: rotations[si * 4 + 2], iz: rotations[si * 4 + 3], r: rotations[si * 4 + 0]).normalized // PLY: rot = (w, x, y, z)
+                                    let r = float3x3(q)
+                                    let s: float3x3
+                                    if vertexUniforms.isLinear {
+                                        s = float3x3(diagonal: [scales[si * 3 + 0], scales[si * 3 + 1], scales[si * 3 + 2]])
+                                    } else {
+                                        s = float3x3(diagonal: exp([scales[si * 3 + 0], scales[si * 3 + 1], scales[si * 3 + 2]]))
+                                    }
+                                    sigmaModels[i] = r * s * s * r.transpose // Sigma = SigmaModel, as R and S is in Model space
+                                }
+                            }
+//                            }
+                        }
+                    }
                 }
 
                 // MARK: - Bind
@@ -439,10 +445,10 @@ import QuartzCore
     #endif
                 encoder.setVertexBytes(&vertexUniforms, length: MemoryLayout.stride(ofValue: vertexUniforms), index: 0)
                 encoder.setVertexBuffer(bufferResource.position.buffer.read(using: commandBuffer), offset: 0, index: 1)
-                encoder.setVertexBuffer(sigmaModelBuffer, offset: 0, index: 2)
+                encoder.setVertexBuffer(cache.sigmaModelBuffer!.read(using: commandBuffer), offset: 0, index: 2)
                 encoder.setVertexBuffer(bufferResource.sphericalHarmonics.bufferDescriptor.buffer.read(using: commandBuffer), offset: 0, index: 3)
                 encoder.setVertexBuffer(bufferResource.opacity.buffer.read(using: commandBuffer), offset: 0, index: 4)
-                encoder.setVertexBuffer(sortedIndices, offset: 0, index: 5)
+                encoder.setVertexBuffer(cache.sortedIndices!.read(using: commandBuffer), offset: 0, index: 5)
                 encoder.setFragmentBytes(&fragmentUniforms, length: MemoryLayout.stride(ofValue: fragmentUniforms), index: 0)
 
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: splatCount)
