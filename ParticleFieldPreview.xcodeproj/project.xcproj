@@ -31,7 +31,9 @@
           ],
         },
       ],
-    }, {
+    },
+    { "kind": "group", "name": "Frameworks" },
+    {
       "kind": "group",
       "name": "Products",
       "children": [
@@ -58,6 +60,14 @@
       "package-product-members": [
         {
           "product-name": "USD3DGS",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "USD3DGS",
+          "product-name": "Compatible3DGSRenderer",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "USD3DGS",
+          "product-name": "PointCloudRenderer",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],

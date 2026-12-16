@@ -6,7 +6,11 @@ import PackageDescription
 let package = Package(
     name: "USD3DGS",
     platforms: [.visionOS(.v27), .macOS(.v27), .iOS(.v27)],
-    products: [.library(name: "USD3DGS", targets: ["USD3DGS"])],
+    products: [
+        .library(name: "USD3DGS", targets: ["USD3DGS"]),
+        .library(name: "Compatible3DGSRenderer", targets: ["Compatible3DGSRenderer"]),
+        .library(name: "PointCloudRenderer", targets: ["PointCloudRenderer"]),
+    ],
     dependencies: [
         .package(url: "https://github.com/schwa/MetalCompilerPlugin", .upToNextMajor(from: "0.1.5")),
     ],
@@ -15,17 +19,34 @@ let package = Package(
         // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "USD3DGS",
-            exclude: [
-                "Renderer/PointCloudRenderer/PointCloudRenderer.metal", // by MetalCompilerPlugin
-                "Renderer/Compatible3DGSRenderer/Compatible3DGSRenderer.metal", // by MetalCompilerPlugin
-            ],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
+        ),
+        .target(
+            name: "RendererCore",
+        ),
+        .target(
+            name: "Compatible3DGSRenderer",
+            dependencies: [
+                .target(name: "USD3DGS"),
+                .target(name: "RendererCore"),
+            ],
+            exclude: ["Compatible3DGSRenderer.metal"], // by MetalCompilerPlugin
             plugins: [
-                .plugin(name: "MetalCompilerPlugin", package: "MetalCompilerPlugin")
+                .plugin(name: "MetalCompilerPlugin", package: "MetalCompilerPlugin"),
             ],
         ),
-
+        .target(
+            name: "PointCloudRenderer",
+            dependencies: [
+                .target(name: "USD3DGS"),
+                .target(name: "RendererCore"),
+            ],
+            exclude: ["PointCloudRenderer.metal"], // by MetalCompilerPlugin
+            plugins: [
+                .plugin(name: "MetalCompilerPlugin", package: "MetalCompilerPlugin"),
+            ],
+        ),
     ]
 )

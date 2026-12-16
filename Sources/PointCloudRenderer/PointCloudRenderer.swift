@@ -4,6 +4,8 @@ import Synchronization
 import RealityKit
 //import CompositorServices
 import QuartzCore
+internal import USD3DGS
+import RendererCore
 
 /// one of the simple renderers
 @MainActor public final class PointCloudRenderer {
@@ -11,13 +13,13 @@ import QuartzCore
 
     // same as USD3DGS.RendererCameraComponent, but use another name for co-exist with other renderers
     public struct CameraComponent: Component {
-        public var value: USD3DGS.RendererCameraComponent
-        public init(value: USD3DGS.RendererCameraComponent) {self.value = value}
+        public var value: RendererCore.RendererCameraComponent
+        public init(value: RendererCore.RendererCameraComponent) {self.value = value}
     }
     // same as USD3DGS.RendererCameraComponent, but use another name for co-exist with other renderers
     public struct CameraProjectionTargetComponent: Component {
-        public var value: USD3DGS.CameraProjectionTargetComponent
-        public init(value: USD3DGS.CameraProjectionTargetComponent) {self.value = value}
+        public var value: RendererCore.CameraProjectionTargetComponent
+        public init(value: RendererCore.CameraProjectionTargetComponent) {self.value = value}
     }
 
     private var realitykitContext = RealitykitContext()
@@ -31,7 +33,7 @@ import QuartzCore
 
         var cameras: [Camera] = []
         struct Camera {
-            var component: USD3DGS.RendererCameraComponent
+            var component: RendererCameraComponent
         }
     }
 

@@ -2,6 +2,8 @@ import SwiftUI
 import RealityKit
 import USD3DGS
 import UniformTypeIdentifiers
+import Compatible3DGSRenderer
+import PointCloudRenderer
 
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel

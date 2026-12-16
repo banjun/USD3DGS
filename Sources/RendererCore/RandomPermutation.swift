@@ -8,13 +8,13 @@ import Foundation
 /// Cycle walking reference:
 /// Black & Rogaway, "Ciphers with Arbitrary Finite Domains" (2002)
 /// https://www.cs.ucdavis.edu/~rogaway/papers/subset.pdf
-struct CycleWalkingLCGPermutation {
+public struct CycleWalkingLCGPermutation {
     let maxValue: UInt32
     private let mask: UInt32
     private let multiplier: UInt32
     private let offset: UInt32
 
-    init(maxValue: UInt32, seed: UInt32 = .random(in: .min ... .max)) {
+    public init(maxValue: UInt32, seed: UInt32 = .random(in: .min ... .max)) {
         precondition(maxValue > 0)
 
         self.maxValue = maxValue
@@ -23,7 +23,7 @@ struct CycleWalkingLCGPermutation {
         self.offset = seed &* 0x85ebca6b
     }
 
-    func permute(_ index: UInt32) -> UInt32 {
+    public func permute(_ index: UInt32) -> UInt32 {
         precondition(index < maxValue)
 
         var x = index

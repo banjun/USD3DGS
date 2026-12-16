@@ -5,6 +5,9 @@ import USDKit
 import USD3DGS
 import ARKit
 import Spatial
+import Compatible3DGSRenderer
+import PointCloudRenderer
+internal import RendererCore
 
 @Observable @MainActor final class PreviewModel {
     let root = Entity()
