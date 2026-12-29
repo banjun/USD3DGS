@@ -1,0 +1,24 @@
+{
+  "originHash" : "c4f6f15bb9f3a3ebf52c4aacd84cee87735e99d8cbfe7bca452196e37ec37333",
+  "pins" : [
+    {
+      "identity" : "metalcompilerplugin",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/schwa/MetalCompilerPlugin",
+      "state" : {
+        "revision" : "59c1aaf1dfa3183988decd9b9e49686f5d1c36c1",
+        "version" : "0.4.2"
+      }
+    },
+    {
+      "identity" : "metalrendertarget",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/banjun/MetalRenderTarget",
+      "state" : {
+        "branch" : "main",
+        "revision" : "d59f3d7f99b8460ceb80b0c036ab9fe385dcca00"
+      }
+    }
+  ],
+  "version" : 3
+}

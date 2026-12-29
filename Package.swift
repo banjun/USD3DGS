@@ -13,6 +13,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/schwa/MetalCompilerPlugin", .upToNextMajor(from: "0.1.5")),
+        .package(url: "https://github.com/banjun/MetalRenderTarget", branch: "separate-rendering-system"),
     ],
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
@@ -24,13 +25,10 @@ let package = Package(
             ],
         ),
         .target(
-            name: "RendererCore",
-        ),
-        .target(
             name: "Compatible3DGSRenderer",
             dependencies: [
                 .target(name: "USD3DGS"),
-                .target(name: "RendererCore"),
+                .product(name: "MetalRenderTarget", package: "MetalRenderTarget")
             ],
             exclude: ["Compatible3DGSRenderer.metal"], // by MetalCompilerPlugin
             plugins: [
@@ -41,7 +39,7 @@ let package = Package(
             name: "PointCloudRenderer",
             dependencies: [
                 .target(name: "USD3DGS"),
-                .target(name: "RendererCore"),
+                .product(name: "MetalRenderTarget", package: "MetalRenderTarget")
             ],
             exclude: ["PointCloudRenderer.metal"], // by MetalCompilerPlugin
             plugins: [

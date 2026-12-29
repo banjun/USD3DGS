@@ -7,7 +7,7 @@ import ARKit
 import Spatial
 import Compatible3DGSRenderer
 import PointCloudRenderer
-internal import RendererCore
+import MetalRenderTarget
 
 @Observable @MainActor final class PreviewModel {
     let root = Entity()
@@ -23,9 +23,14 @@ internal import RendererCore
             // on macOS, a PerspectiveCameraComponent entity in the scene is manipulable by realityViewCameraControls, and also is used as camera for RealityView rendering. (note that multiple PerspectiveCameraComponent in a scene cause problems). on visionOS, it doesn't affect for RealityView.
             mainCamera.transform = .init(translation: [0, 1, 2])
 #if os(visionOS)
+            // update camera pose by device pose
             mainCamera.components.set(DeviceAnchorFollowingComponent())
-            DeviceAnchorFollowingUpdateSystem.registerSystem()
+            DeviceAnchorFollowingSystem.registerSystem()
+            // update cameraFromViews (stereoscopic) by device values
+            mainCamera.components.set(DeviceViewpointComponent())
+            DeviceViewpointFollowingCameraSystem.registerSystem()
 #endif
+            mainCamera.name = "Main"
             realityViewContent.add(mainCamera)
 
             realityViewContent.add(otherCamerasRoot)
@@ -37,17 +42,16 @@ internal import RendererCore
 
     let axes: Entity
 
-    private(set) var cameras: [Entity] = [] {didSet {updateCameras()}}
-    var pointCloudTextures: [LowLevelTexture?] {
-        cameras.map(\.observable).map {$0.components[PointCloudRenderer.CameraComponent.self]?.value.renderTargetTexture}
-    }
-    var compatible3DGSTextures: [LowLevelTexture?] {
-        cameras.map(\.observable).map {$0.components[Compatible3DGSRenderer.CameraComponent.self]?.value.renderTargetTexture}
-    }
+    private(set) var cameras: [Entity] = []
+    // TODO: let pointCloudRenderer support renderTargets property
+//    var pointCloudTextures: [LowLevelTexture?] {
+//        renderTargetEntities.map(\.observable)
+//            .compactMap {$0.components[RenderTargetComponent.self]?.texture}
+//            .filter {t in pointCloudRenderer?.renderTargets.contains {$0.texture === t} == true}
+//    }
 
     // example for compatible 3DGS renderer
-    private(set) var compatible3DGSRenderer: Compatible3DGSRenderer?
-    private(set) var compatible3DGSRendererTexture: TextureResource? {didSet {Task.immediate {await updateRenderedTexture()}}}
+    private(set) var compatible3DGSRenderer: Compatible3DGSRenderer? {didSet {oldValue?.stopRenderLoop()}}
     private(set) var compatible3DGSRendererTextureBoard: ModelEntity? {
         didSet {
             oldValue?.removeFromParent()
@@ -58,7 +62,7 @@ internal import RendererCore
     }
 
     // example for simple use case
-    private(set) var pointCloudRenderer: PointCloudRenderer?
+    private(set) var pointCloudRenderer: PointCloudRenderer? {didSet {oldValue?.stopRenderLoop()}}
     private(set) var pointCloudRendererTexture: TextureResource? {didSet {Task.immediate {await updateRenderedTexture()}}}
     private let rendererTextureBoardContainer = Entity()
     private(set) var pointCloudRendererTextureBoard: ModelEntity? {
@@ -85,7 +89,7 @@ internal import RendererCore
             compatible3DGSRenderer?.fragmentUniforms.sharpen = compatible3DGSOptions.sharpen
         }
     }
-    func compatible3DGSOptionsRenderingOptionsBinding(_ o: Compatible3DGSRenderer.RenderingOptions) -> Binding<Bool> {
+    func compatible3DGSOptionsRenderingOptionsBinding(_ o: Compatible3DGSRenderer::RenderingOptions) -> Binding<Bool> {
         .init(get: {[weak self] in self?.compatible3DGSOptions.renderingOptions.contains(o) ?? false},
               set: {[weak self] in
             if $0 {self?.compatible3DGSOptions.renderingOptions.formUnion(o)}
@@ -93,10 +97,10 @@ internal import RendererCore
         })
     }
     struct Compatible3DGSOptions: Hashable {
-        var maxSplatsPerEntity: Int = 10_000
-        var renderingOptions: Compatible3DGSRenderer.RenderingOptions = .all
+        var maxSplatsPerEntity: Int = 30_000
+        var renderingOptions: Compatible3DGSRenderer::RenderingOptions = .all
         var cutoffAlpha: Float = 0.001 // = 0 ~ 0.005;
-        var sharpen: Float = 0.999 // = 0.85 ~ 1;
+        var sharpen: Float = 0.999 // = 0.85 ~ 2;
     }
 
     var pointCloudOptions: PointCloudOptions = .init() {
@@ -121,7 +125,7 @@ internal import RendererCore
             pointCloudRendererTextureBoard?.modelDebugOptions = v
         }
     }
-    var boardExtentScale: SIMD2<Float> = .one {
+    var boardExtentScale: SIMD2<Float> = .init(repeating: 3) {
         didSet {
             let s = SIMD3<Float>(boardExtentScale, 1)
             compatible3DGSRendererTextureBoard?.transform.scale = s
@@ -143,43 +147,50 @@ internal import RendererCore
         addCamera(transform: Transform(matrix: Transform(rotation: .init(angle: 0, axis: [0, 1, 0])).matrix * Transform(translation: [0, 0, 5]).matrix))
         addCamera(transform: Transform(matrix: Transform(rotation: .init(angle: .pi / 2, axis: [0, 1, 0])).matrix * Transform(translation: [0, 0, 5]).matrix))
         addCamera(transform: Transform(matrix: Transform(rotation: .init(angle: -.pi / 2, axis: [1, 0, 0])).matrix * Transform(translation: [0, 0, 5]).matrix))
-        updateCameras()
-
-        Task { [weak self] in
-            var prev: LowLevelTexture?
-            for await llTexture in Observations({[weak self] in self?.compatible3DGSTextures.first}) {
-                guard let llTexture else { continue }
-                guard prev !== llTexture else { continue }
-                prev = llTexture
-                guard let llTexture, let texture = try? await TextureResource(from: llTexture) else { continue }
-                self?.compatible3DGSRendererTexture = texture
-            }
-        }
-
-        Task { [weak self] in
-            var prev: LowLevelTexture?
-            for await llTexture in Observations({[weak self] in self?.pointCloudTextures.first}) {
-                guard let llTexture else { continue }
-                guard prev !== llTexture else { continue }
-                prev = llTexture
-                guard let llTexture, let texture = try? await TextureResource(from: llTexture) else { continue }
-                self?.pointCloudRendererTexture = texture
-            }
-        }
 
         Task { [weak self] in
             do {
                 while !Task.isCancelled, let self {
                     try await Task.sleep(for: .seconds(1))
-                    gpuCommandBufferDurations = [compatible3DGSRenderer?.gpuCommandBufferDuration, pointCloudRenderer?.gpuCommandBufferDuration].compactMap(\.self)
+                    gpuCommandBufferDurations = [compatible3DGSRenderer?.metrics.gpuCommandBufferDuration, pointCloudRenderer?.gpuCommandBufferDuration].compactMap(\.self)
+                    metrics = [
+                        (compatible3DGSRenderer?.metrics).map {
+                            [
+                                "\($0.fps.formatted(.number.precision(.fractionLength(1)))) fps",
+                                "cpu " + $0.cpuRenderFrameDuration.formatted(.units(allowed: [.milliseconds], width: .abbreviated)),
+                                "gpu " + $0.gpuCommandBufferDuration.formatted(.units(allowed: [.milliseconds], width: .abbreviated)),
+                            ].joined(separator: ", ")
+                        },
+                        (pointCloudRenderer?.gpuCommandBufferDuration).map {
+                            [
+                                "gpu " + $0.formatted(.units(allowed: [.milliseconds], width: .abbreviated)),
+                            ].joined(separator: ", ")
+                        },
+                    ].compactMap(\.self)
                 }
             } catch {}
         }
     }
 
     private(set) var gpuCommandBufferDurations: [Duration] = []
+    private(set) var metrics: [String] = []
+
+    func rendererName(_ r: RenderTargetComponent.AnyRenderer) -> String {
+        String(describing: type(of: r))
+    }
+    var availableRenderers: [RenderTargetComponent.AnyRenderer] {
+        var rs: [RenderTargetComponent.AnyRenderer] = []
+        if let r = compatible3DGSRenderer {rs.append(r)}
+        if let r = pointCloudRenderer {rs.append(r)}
+        return rs
+    }
+
+    var availableBillboards: [Entity] {
+        [compatible3DGSRendererTextureBoard, pointCloudRendererTextureBoard].compactMap(\.self)
+    }
 
     func didAppear() async {
+        NSLog("%@", "\(#fileID):\(#function)")
         isLoading = true
         defer { isLoading = false }
 
@@ -190,35 +201,50 @@ internal import RendererCore
 #endif
         realityViewContent?.add(mainCamera)
 
-        compatible3DGSRendererTexture = nil
         pointCloudRendererTexture = nil
-        updateCameras()
         await createEntities()
         self.compatible3DGSRenderer = Compatible3DGSRenderer()
         self.pointCloudRenderer = PointCloudRenderer()
 
-        CameraViewUpdateSystem.registerSystem()
+        if !(renderTargets.contains {$0.camera === mainCamera}) {
+            addRenderTarget(camera: mainCamera, renderer: compatible3DGSRenderer)
+        }
+        let mainCameraRenderTargetComponent = renderTargets.last!.component!
+        compatible3DGSRendererTextureBoard = await textureBoard(texture2DArray: try! TextureResource(from:  mainCameraRenderTargetComponent.texture))
+        compatible3DGSRendererTextureBoard?.name = "Compatible 3DGS board"
+        mainCamera.components.set(RenderCameraComponent(cameraFromViews: [matrix_identity_float4x4], projectionType: .billboard(compatible3DGSRendererTextureBoard!)))
+        await updateRenderedTexture()
+
         updateRenderingOptions()
+
+        root.addChild(Entity.renderingSystemHelperEntities(registerSystems: true, registerStandaloneRenderingSystems: false, registerDebugSystems: true))
     }
 
     func didDisappear() async {
+        NSLog("%@", "\(#fileID):\(#function)")
         root.children.removeAll()
+        rendererTextureBoardContainer.children.removeAll()
+        otherCamerasRoot.children.removeAll()
         isLoading = false
+
+        self.renderTargetEntities.removeAll()
+        self.compatible3DGSRenderer = nil
+        self.compatible3DGSRendererTextureBoard = nil
+        self.pointCloudRenderer = nil
     }
 
     @ObservationIgnored private var dragGestureState: Transform?
 
     func createEntities() async {
-        NSLog("%@", "\(#function), usds.count = \(usds.count)")
+        NSLog("%@", "\(#fileID):\(#function), usds.count = \(usds.count)")
 
         let existingEntities = root.children.filter {usds.map(\.url.lastPathComponent).contains($0.name)}
 
         root.children.removeAll()
         root.addChild(axes)
         root.addChild(rendererTextureBoardContainer)
-        if let compatible3DGSRendererTextureBoard {
-            rendererTextureBoardContainer.addChild(compatible3DGSRendererTextureBoard)
-        }
+        renderTargetEntities.forEach {root.addChild($0)}
+
         if let pointCloudRendererTextureBoard {
             rendererTextureBoardContainer.addChild(pointCloudRendererTextureBoard)
         }
@@ -252,6 +278,7 @@ internal import RendererCore
                     e.components.set(HoverEffectComponent())
 #if os(visionOS)
                     ManipulationComponent.configureEntity(e, collisionShapes: [collision])
+                    e.components[ManipulationComponent.self]!.releaseBehavior = .stay
 #else
                     e.components.set(CollisionComponent(shapes: [collision], isStatic: true))
 #endif
@@ -263,64 +290,93 @@ internal import RendererCore
     }
 
     func updateRenderedTexture() async {
-        func textureBoard(texture2DArray: TextureResource) async -> ModelEntity {
-            var clearMaterial = UnlitMaterial(color: .clear)
-            clearMaterial.opacityThreshold = 1
-            let size = SIMD2<Float>.one
-            let rendererTextureBoard = ModelEntity(mesh: .generatePlane(width: size.x, height: size.y), materials: [clearMaterial])
-            rendererTextureBoard.components.set(CameraOrientationAlignedBillboardComponent(camera: mainCamera))
-            rendererTextureBoard.components.set(CameraProjectionTargetBillboardComponent(
-                lt: SIMD3(size, 0) * [-0.5, 0.5, 0],
-                lb: SIMD3(size, 0) * [-0.5, -0.5, 0],
-                rb: SIMD3(size, 0) * [0.5, -0.5, 0],
-                rt: SIMD3(size, 0) * [0.5, 0.5, 0],
-            ))
-            CameraOrientationAlignedBillboardSystem.registerSystem()
-
-            var m = try! await ShaderGraphMaterial.unlit(texture2DArray: texture2DArray, premultipliedAlpha: true, rgbGamma: 2.2, edgeFalloff: 0.1)
-            m.faceCulling = .none
-            m.readsDepth = true
-            m.writesDepth = false
-            rendererTextureBoard.model!.materials = [m]
-            return rendererTextureBoard
-        }
-        
-        if let compatible3DGSRendererTexture {
-            compatible3DGSRendererTextureBoard = await textureBoard(texture2DArray: compatible3DGSRendererTexture)
-            mainCamera.components.set(Compatible3DGSRenderer.CameraProjectionTargetComponent(value: .init(target: compatible3DGSRendererTextureBoard)))
-        } else {
-            compatible3DGSRendererTextureBoard = nil
-            mainCamera.components.remove(Compatible3DGSRenderer.CameraProjectionTargetComponent.self)
-        }
-
         if let pointCloudRendererTexture {
             pointCloudRendererTextureBoard = await textureBoard(texture2DArray: pointCloudRendererTexture)
-            mainCamera.components.set(PointCloudRenderer.CameraProjectionTargetComponent(value: .init(target: pointCloudRendererTextureBoard)))
+            mainCamera.components.set(CameraProjectionTargetComponent(target: pointCloudRendererTextureBoard))
         } else {
             pointCloudRendererTextureBoard = nil
-            mainCamera.components.remove(PointCloudRenderer.CameraProjectionTargetComponent.self)
+            mainCamera.components.remove(CameraProjectionTargetComponent.self)
         }
 
         self.boardExtentScale = boardExtentScale
         self.showsBoardExtent = showsBoardExtent
     }
 
-    func addCamera(transform: Transform, perspectiveCamera: PerspectiveCameraComponent = .init()) {
-        let camera = Entity(components: [WrappedPerspectiveCameraComponent(value: perspectiveCamera)])
+    @discardableResult func addCamera(transform: Transform, perspectiveCamera: PerspectiveCameraComponent = .init(), name: String = String(UUID().uuidString.suffix(4))) -> Entity {
+        let rcc = RenderCameraComponent(cameraFromViews: [matrix_identity_float4x4], projectionType: .perspective(.init(viewportAspect: 1)))
+        let camera = Entity(components: [rcc, perspectiveCamera])
         camera.transform = transform
+        camera.name = name
         cameras.append(camera)
+        return camera
     }
 
-    func updateCameras() {
-        for camera in cameras {
-            let c = camera.components[Compatible3DGSRenderer.CameraComponent.self] ?? Compatible3DGSRenderer.CameraComponent(value: .init(renderTargetTextureSize: [1024, 1024]))
-            camera.components.set(c)
+    private func textureBoard(texture2DArray: TextureResource) async -> ModelEntity {
+        var clearMaterial = UnlitMaterial(color: .clear)
+        clearMaterial.opacityThreshold = 1
+        let size = SIMD2<Float>.one
+        let rendererTextureBoard = ModelEntity(mesh: .generatePlane(width: size.x, height: size.y), materials: [clearMaterial])
+        rendererTextureBoard.name = "rendererTextureBoard"
+        rendererTextureBoard.components.set(CameraOrientationAlignedBillboardComponent(camera: mainCamera))
+//        rendererTextureBoard.components.set(CameraOrientationAlignedBillboardComponent())
+        rendererTextureBoard.components.set(CameraProjectionBillBoardComponent(
+            lt: SIMD3(size, 0) * [-0.5, 0.5, 0],
+            lb: SIMD3(size, 0) * [-0.5, -0.5, 0],
+            rb: SIMD3(size, 0) * [0.5, -0.5, 0],
+            rt: SIMD3(size, 0) * [0.5, 0.5, 0],
+        ))
+        CameraOrientationAlignedBillboardSystem.registerSystem()
+
+        var m = try! await ShaderGraphMaterial.unlit(texture2DArray: texture2DArray, premultipliedAlpha: true, rgbGamma: 2.2, edgeFalloff: 0.1)
+        m.faceCulling = .none
+        m.readsDepth = true
+        m.writesDepth = false
+        rendererTextureBoard.model!.materials = [m]
+        return rendererTextureBoard
+    }
+
+    // to render, assign a camera & renderer to render target
+    // for example:
+    // RT1 (Compatible 3DGS) <- main camera (targeting Compatible3DGS billboard)
+    // RT2 (Point Cloud) <- main camera (targeting PointCloud billboard)
+    // RT3 (Compatible 3DGS) <- (nothing: add camera to render)
+    // RT4 (Point Cloud) <- (nothing: add camera to render)
+    private(set) var renderTargetEntities: [Entity] = [] {didSet {updateRenderTargetEntities()}}
+    var renderTargets: [RenderTarget] {
+        renderTargetEntities.map {RenderTarget(entity: $0)}
+    }
+    struct RenderTarget: Hashable {
+        var entity: Entity // should have RenderTargetComponent
+        var component: RenderTargetComponent? {
+            get {entity.observable.components[RenderTargetComponent.self]}
+            set {entity.components[RenderTargetComponent.self] = newValue}
         }
-        for camera in cameras {
-            let c = camera.components[PointCloudRenderer.CameraComponent.self] ?? PointCloudRenderer.CameraComponent(value: .init(renderTargetTextureSize: [1024, 1024]))
-            camera.components.set(c)
+        var texture: LowLevelTexture? {component?.texture}
+        var camera: Entity? {
+            get {component?.camera}
+            set {component?.camera = newValue}
         }
-        cameras.forEach {otherCamerasRoot.addChild($0)}
+        var renderer: RenderTargetComponent.AnyRenderer? {
+            get {component?.renderer.value}
+            set {component?.renderer.value = newValue}
+        }
+    }
+
+    func updateRenderTargetEntities() {
+        NSLog("%@", "\(#fileID):\(#function), renderTargets.count = \(renderTargets.count)")
+        func isDescendant(of parent: Entity, entity: Entity) -> Bool {
+            entity === parent ? true : parent.children.contains {isDescendant(of: $0, entity: entity)}
+        }
+        renderTargets.filter {!isDescendant(of: root, entity: $0.entity)}.forEach {
+            NSLog("%@", "adding render target entity \($0)")
+            root.addChild($0.entity)
+        }
+    }
+
+    func addRenderTarget(camera: Entity?, renderer: RenderTargetComponent.AnyRenderer?) {
+        let textureSize: SIMD2<Int> = [1024, 1024]
+        let rtc = try! RenderTargetComponent(textureSize: textureSize, camera: camera, renderer: renderer)
+        renderTargetEntities.append(Entity(components: [rtc]))
     }
 
     func cameraTransformBinding(at i: Int) -> Binding<Transform> {
@@ -357,8 +413,8 @@ internal import RendererCore
         }
 #endif
 
-        if renderingOptions.isCompatible3DGSEnabled {
-            compatible3DGSRenderer?.startRenderLoop(realityKitScene: root.scene)
+        if renderingOptions.isCompatible3DGSEnabled, let scene = root.scene {
+            compatible3DGSRenderer?.startRenderLoop(realityKitScene: scene)
         } else {
             compatible3DGSRenderer?.stopRenderLoop()
         }
@@ -372,140 +428,8 @@ internal import RendererCore
         rendererTextureBoardContainer.isEnabled = renderingOptions.isCompatible3DGSEnabled || renderingOptions.isPointCloudEnabled
         compatible3DGSRendererTextureBoard?.isEnabled = renderingOptions.isCompatible3DGSEnabled
         pointCloudRendererTextureBoard?.isEnabled = renderingOptions.isPointCloudEnabled
-    }
 
-#if os(visionOS) || os(macOS)
-    struct DeviceAnchorFollowingComponent: Component {
-        var arkitSession: ARKitSession? {didSet {oldValue?.stop()}}
-        var worldTrackingProvider: WorldTrackingProvider?
-    }
-#endif
-
-#if os(visionOS)
-    struct DeviceAnchorFollowingUpdateSystem: System {
-        static let query = EntityQuery(where: .has(DeviceAnchorFollowingComponent.self))
-        init(scene: RealityKit.Scene) {}
-        func update(context: SceneUpdateContext) {
-            context.entities(matching: Self.query, updatingSystemWhen: .rendering).filter(\.isEnabledInHierarchy).forEach { e in
-                let c = e.components[DeviceAnchorFollowingComponent.self]!
-                guard c.arkitSession != nil, let worldTrackingProvider = c.worldTrackingProvider else {
-                    let arkitSession = ARKitSession()
-                    let worldTrackingProvider = WorldTrackingProvider()
-                    e.components.set(DeviceAnchorFollowingComponent(arkitSession: arkitSession, worldTrackingProvider: worldTrackingProvider))
-                    Task {
-                        do {
-                            try await arkitSession.run([worldTrackingProvider])
-                        } catch {
-                            e.components.set(DeviceAnchorFollowingComponent()) // reset on failure
-                        }
-                    }
-                    return
-                }
-                guard let deviceAnchor = worldTrackingProvider.queryDeviceAnchor(atTimestamp: CACurrentMediaTime()) else { return }
-                e.transform = Transform(matrix: deviceAnchor.originFromAnchorTransform)
-            }
-        }
-    }
-#endif
-
-    struct CameraViewUpdateSystem: System {
-        static let query = EntityQuery(where: .has(PointCloudRenderer.CameraComponent.self) || .has(Compatible3DGSRenderer.CameraComponent.self))
-        static var dependencies: [SystemDependency] {[.after(CameraOrientationAlignedBillboardSystem.self)]}
-        init(scene: RealityKit.Scene) {}
-        func update(context: SceneUpdateContext) {
-            context.entities(matching: Self.query, updatingSystemWhen: .rendering).filter(\.isEnabledInHierarchy).forEach { e in
-                @MainActor func update(oldC: RendererCameraComponent, target: Entity?) -> RendererCameraComponent {
-                    var c = oldC
-
-                    let originFromCamera = e.transformMatrix(relativeTo: nil)
-                    let cameraFromOrigin = originFromCamera.inverse
-
-                    if let target, target.isEnabledInHierarchy,
-                       let billboard = target.components[CameraProjectionTargetBillboardComponent.self] {
-                        // camera has target billboard. project to the billboard
-                        let lt = target.convert(transform: Transform(translation: billboard.lt), to: nil).translation
-                        let lb = target.convert(transform: Transform(translation: billboard.lb), to: nil).translation
-                        let rb = target.convert(transform: Transform(translation: billboard.rb), to: nil).translation
-                        let zNear = billboard.zNear
-                        let zFar = billboard.zFar
-                        c.views = c.viewFromCameras.map { viewFromCamera in
-                            let viewFromOrigin = viewFromCamera * cameraFromOrigin
-                            let camera = viewFromOrigin.inverse.columns.3.xyz
-                            let cameraToLB = lb - camera
-                            let cameraToRB = rb - camera
-                            let cameraToLT = lt - camera
-                            let rightDir = normalize(rb - lb)
-                            let upDir = normalize(lt - lb)
-                            var normal = normalize(cross(rightDir, upDir))
-
-                            var distance = -dot(cameraToLB, normal)
-                            if distance < 0 {
-                                normal = -normal
-                                distance = -dot(cameraToLB, normal)
-                            }
-                            distance = max(1e-6, distance)
-
-                            let left = zNear * dot(rightDir, cameraToLB) / distance
-                            let right = zNear * dot(rightDir, cameraToRB) / distance
-                            let bottom = zNear * dot(upDir, cameraToLB) / distance
-                            let top = zNear * dot(upDir, cameraToLT) / distance
-                            let scale = SIMD3<Float>(
-                                2 * zNear / (right - left),
-                                2 * zNear / (top - bottom),
-                                zFar == .infinity ? 0 : zFar / (zNear - zFar),
-                            )
-                            let offset = SIMD2<Float>((right + left) / (right - left), (top + bottom) / (top - bottom))
-
-                            let projectionFromView = simd_float4x4(
-                                SIMD4<Float>(scale.x, 0, 0, 0),
-                                SIMD4<Float>(0, scale.y, 0, 0),
-                                SIMD4<Float>(offset.x, offset.y, scale.z, -1),
-                                SIMD4<Float>(0, 0, (scale.z != 0 ? scale.z : 1) * zNear , 0),
-                            )
-                            return .init(
-                                viewFromOrigin: viewFromOrigin,
-                                projectionFromView: projectionFromView,
-                            )
-                        }
-                    } else if let pc = e.components[PerspectiveCameraComponent.self] ?? e.components[WrappedPerspectiveCameraComponent.self]?.value {
-                        c.views = c.viewFromCameras.map { viewFromCamera in
-                            let aspect = c.viewportAspect
-                            let fov = pc.fieldOfViewInDegrees
-                            let fovY: Float = switch pc.fieldOfViewOrientation {
-                            case .vertical: fov
-                            case .horizontal: 2 * atan(tan(fov * .pi / 180 / 2) / aspect)
-                            @unknown default: fov
-                            }
-                            return .init(
-                                viewFromOrigin: viewFromCamera * cameraFromOrigin,
-                                projectionFromView: ProjectiveTransform3DFloat(
-                                    fovY: Angle2DFloat(degrees: fovY),
-                                    aspectRatio: aspect,
-                                    nearZ: pc.near,
-                                    farZ: pc.far,
-                                    reverseZ: true
-                                ).matrix
-                            )
-                        }
-                    } else {
-                        c.views = [] // TODO
-                    }
-
-                    return c
-                }
-
-                if let wrapper = e.components[Compatible3DGSRenderer.CameraComponent.self] {
-                    let target = e.components[Compatible3DGSRenderer.CameraProjectionTargetComponent.self]?.value.target
-                    let c = update(oldC: wrapper.value, target: target)
-                    if c != wrapper.value {e.components.set(Compatible3DGSRenderer.CameraComponent(value: c))}
-                }
-                if let wrapper = e.components[PointCloudRenderer.CameraComponent.self] {
-                    let target = e.components[PointCloudRenderer.CameraProjectionTargetComponent.self]?.value.target
-                    let c = update(oldC: wrapper.value, target: target)
-                    if c != wrapper.value {e.components.set(PointCloudRenderer.CameraComponent(value: c))}
-                }
-            }
-        }
+        compatible3DGSOptions = compatible3DGSOptions
     }
 
     var controlType: ControlType = .orbit

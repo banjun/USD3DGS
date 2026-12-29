@@ -38,6 +38,7 @@ struct App: SwiftUI.App {
                 .onDisappear {appModel.immersiveSpaceState = .closed}
         }
         .immersionStyle(selection: .constant(.mixed), in: .mixed)
+        .immersiveEnvironmentBehavior(.coexist)
 #endif
     }
 }

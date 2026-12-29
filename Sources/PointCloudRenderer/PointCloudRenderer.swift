@@ -2,25 +2,12 @@ import Foundation
 import Metal
 import Synchronization
 import RealityKit
-//import CompositorServices
 import QuartzCore
-internal import USD3DGS
-import RendererCore
+import USD3DGS
 
 /// one of the simple renderers
 @MainActor public final class PointCloudRenderer {
     private var renderThread: Thread? {didSet {oldValue?.cancel()}}
-
-    // same as USD3DGS.RendererCameraComponent, but use another name for co-exist with other renderers
-    public struct CameraComponent: Component {
-        public var value: RendererCore.RendererCameraComponent
-        public init(value: RendererCore.RendererCameraComponent) {self.value = value}
-    }
-    // same as USD3DGS.RendererCameraComponent, but use another name for co-exist with other renderers
-    public struct CameraProjectionTargetComponent: Component {
-        public var value: RendererCore.CameraProjectionTargetComponent
-        public init(value: RendererCore.CameraProjectionTargetComponent) {self.value = value}
-    }
 
     private var realitykitContext = RealitykitContext()
     nonisolated public struct RealitykitContext {
@@ -78,34 +65,35 @@ import RendererCore
                                      originFromEntity: e.transformMatrix(relativeTo: nil),
                                      component: e.components[CompatibleGaussianSplatResourceComponent.self]!)
         }
-        realitykitContext.cameras = scene.performQuery(EntityQuery(where: .has(CameraComponent.self))).filter(\.isEnabledInHierarchy).map { e in
-            let oldC = e.components[CameraComponent.self]!.value
-            var c = oldC
-            defer {
-                if c != oldC {
-                    e.components.set(CameraComponent(value: c))
-                }
-            }
-            if c.renderTargetTexture == nil
-                || c.renderTargetTexture?.descriptor.width != c.renderTargetTextureSize.x
-                || c.renderTargetTexture?.descriptor.height != c.renderTargetTextureSize.y {
-                NSLog("%@", "creating texture for \(e.id), c.views.count = \( c.views.count)")
-                if c.views.count > 0 {
-                    c.renderTargetTexture = try! LowLevelTexture(descriptor: {
-                        var d = LowLevelTexture.Descriptor()
-                        d.arrayLength = c.views.count
-                        d.textureType = .type2DArray
-                        d.pixelFormat = .rgba16Float
-                        d.width = c.renderTargetTextureSize.x
-                        d.height = c.renderTargetTextureSize.y
-                        d.mipmapLevelCount = 1
-                        d.textureUsage = [.renderTarget, .shaderRead]
-                        return d
-                    }())
-                }
-            }
-            return RealitykitContext.Camera(component: c)
-        }
+        // TODO: realitykitContext.cameras
+//        realitykitContext.cameras = scene.performQuery(EntityQuery(where: .has(CameraComponent.self))).filter(\.isEnabledInHierarchy).map { e in
+//            let oldC = e.components[CameraComponent.self]!.value
+//            var c = oldC
+//            defer {
+//                if c != oldC {
+//                    e.components.set(CameraComponent(value: c))
+//                }
+//            }
+//            if c.renderTargetTexture == nil
+//                || c.renderTargetTexture?.descriptor.width != c.renderTargetTextureSize.x
+//                || c.renderTargetTexture?.descriptor.height != c.renderTargetTextureSize.y {
+//                NSLog("%@", "creating texture for \(e.id), c.views.count = \( c.views.count)")
+//                if c.views.count > 0 {
+//                    c.renderTargetTexture = try! LowLevelTexture(descriptor: {
+//                        var d = LowLevelTexture.Descriptor()
+//                        d.arrayLength = c.views.count
+//                        d.textureType = .type2DArray
+//                        d.pixelFormat = .rgba16Float
+//                        d.width = c.renderTargetTextureSize.x
+//                        d.height = c.renderTargetTextureSize.y
+//                        d.mipmapLevelCount = 1
+//                        d.textureUsage = [.renderTarget, .shaderRead]
+//                        return d
+//                    }())
+//                }
+//            }
+//            return RealitykitContext.Camera(component: c)
+//        }
         return realitykitContext
     }
 
@@ -167,12 +155,13 @@ import RendererCore
         // MARK: - startUpdate
         var entities: [RealitykitContext.Entity] = []
         var cameraAndTextures: [(RealitykitContext.Camera, (any MTLTexture)?)] = []
-        if let realityKitScene {
-            (entities, cameraAndTextures)  = DispatchQueue.main.sync {
-                let context = updateRealityKitContext(scene: realityKitScene)
-                return (context.entities, context.cameras.map {($0, $0.component.renderTargetTexture?.read())})
-            }
-        }
+        // TODO: add var rendarTargets and use their textures
+//        if let realityKitScene {
+//            (entities, cameraAndTextures)  = DispatchQueue.main.sync {
+//                let context = updateRealityKitContext(scene: realityKitScene)
+//                return (context.entities, context.cameras.map {($0, $0.component .renderTargetTexture?.read())})
+//            }
+//        }
         // MARK: - endUpdate
         // MARK: - startSubmission
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }

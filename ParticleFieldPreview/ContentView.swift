@@ -4,6 +4,7 @@ import USD3DGS
 import UniformTypeIdentifiers
 import Compatible3DGSRenderer
 import PointCloudRenderer
+import MetalRenderTarget
 
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
@@ -38,7 +39,7 @@ struct ContentView: View {
                             Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
                         }
                         GroupBox {
-                            renderingOptions()
+                            RenderingOptionsView()
                         }
                     }
                     .padding()
@@ -55,45 +56,41 @@ struct ContentView: View {
 #endif
             }
 #if os(visionOS)
-        .ornament(attachmentAnchor: .scene(.top), contentAlignment: .bottom) {
-            @Bindable var previewModel = previewModel
-            HStack {
-                Button("Open...", systemImage: "square.and.arrow.down") {
-                    isFileImporterPresented = true
+            .ornament(attachmentAnchor: .scene(.top), contentAlignment: .bottom) {
+                @Bindable var previewModel = previewModel
+                HStack {
+                    Button("Open...", systemImage: "square.and.arrow.down") {
+                        isFileImporterPresented = true
+                    }
+                    ToggleImmersiveSpaceButton()
                 }
-                ToggleImmersiveSpaceButton()
+                .toggleStyle(.switch)
+                .padding()
+                .padding(.horizontal)
+                .glassBackgroundEffect()
             }
-            .toggleStyle(.switch)
-            .padding()
-            .padding(.horizontal)
-            .glassBackgroundEffect()
-        }
 #else
-        .toolbar {
-            ToolbarItem {
-                Toggle("RealityKit.3DGS", systemImage: "circle.dotted", isOn: $previewModel.renderingOptions.isRealityKit3DGSEnabled)
-            }
-            ToolbarItem {
-                Toggle("Compatible.3DGS", systemImage: "circle.dashed", isOn: $previewModel.renderingOptions.isCompatible3DGSEnabled)
-            }
-            ToolbarItem {
-                Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
-            }
-            ToolbarSpacer(.fixed)
-            ToolbarItem {
-                Button("Open", systemImage: "square.and.arrow.down") {
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Button("Open", systemImage: "square.and.arrow.down") {
 #if !os(macOS)
-                    isInspectorPresented = false
+                        isInspectorPresented = false
 #endif
-                    isFileImporterPresented = true
+                        isFileImporterPresented = true
+                    }
+                }
+                ToolbarSpacer(.fixed)
+                ToolbarItemGroup {
+                    Toggle("RealityKit.3DGS", systemImage: "circle.dotted", isOn: $previewModel.renderingOptions.isRealityKit3DGSEnabled)
+                    Toggle("Compatible.3DGS", systemImage: "circle.dashed", isOn: $previewModel.renderingOptions.isCompatible3DGSEnabled)
+                    Toggle("PointCloud", systemImage: "circle.hexagongrid", isOn: $previewModel.renderingOptions.isPointCloudEnabled)
+                }
+                ToolbarSpacer(.fixed)
+                ToolbarItem {
+                    Button("Options", systemImage: "slider.horizontal.3") {isInspectorPresented.toggle()}
+                        .buttonBorderShape(.circle)
                 }
             }
-            ToolbarSpacer(.fixed)
-            ToolbarItem {
-                Button("Entities", systemImage: "slider.horizontal.3") {isInspectorPresented.toggle()}
-                    .buttonBorderShape(.circle)
-            }
-        }
 #endif
         }
         .onAppear {}
@@ -101,7 +98,7 @@ struct ContentView: View {
         .inspector(isPresented: $isInspectorPresented) {
             ScrollView(.vertical) {
                 GroupBox {
-                    renderingOptions()
+                    RenderingOptionsView()
                 }
                 .padding()
                 Divider()
@@ -124,46 +121,9 @@ struct ContentView: View {
             ConcentricRectangle().stroke(isDropTargeted ? Color.accentColor : .clear, lineWidth: 4)
         }
         .windowStatusBar {
-            LabeledContent("GPU Duration", value: previewModel.gpuCommandBufferDurations.map {$0.formatted(.units(allowed: [.milliseconds], width: .abbreviated))}.joined(separator: ", "))
+            MetricsView(metrics: previewModel.metrics)
         }
         .environment(previewModel)
-    }
-
-    @ViewBuilder func renderingOptions() -> some View {
-        @Bindable var previewModel = previewModel
-        VStack(alignment: .leading) {
-            Toggle("Show Board Extent", isOn: $previewModel.showsBoardExtent)
-            LabeledContent("Board Width", value: previewModel.boardExtentScale.x.formatted())
-            Slider(value: $previewModel.boardExtentScale.x, in: Float(0.1)...Float(10))
-            LabeledContent("Board Height", value: previewModel.boardExtentScale.y.formatted())
-            Slider(value: $previewModel.boardExtentScale.y, in: Float(0.1)...Float(10))
-
-            Divider()
-
-            Text("Compatible 3DGS Options").font(.subheadline)
-            LabeledContent("Max Splats", value: previewModel.compatible3DGSOptions.maxSplatsPerEntity.formatted())
-            Slider(value: .init(get: {Float(previewModel.compatible3DGSOptions.maxSplatsPerEntity)}, set: {previewModel.compatible3DGSOptions.maxSplatsPerEntity = Int($0)}), in: Float(1)...Float(100_000))
-            HStack {
-                Toggle("SH0", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh0))
-                Toggle("SH1", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh1))
-                Toggle("SH2", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh2))
-                Toggle("SH3", isOn: previewModel.compatible3DGSOptionsRenderingOptionsBinding(.sh3))
-            }
-            LabeledContent("Cutoff Alpha", value: previewModel.compatible3DGSOptions.cutoffAlpha.formatted())
-            Slider(value: $previewModel.compatible3DGSOptions.cutoffAlpha, in: Float(0)...Float(1))
-            LabeledContent("Sharpen", value: previewModel.compatible3DGSOptions.sharpen.formatted())
-            Slider(value: $previewModel.compatible3DGSOptions.sharpen, in: Float(0)...Float(1))
-
-            Divider()
-
-            Text("PointCloud Options").font(.subheadline)
-            LabeledContent("Max Points", value: previewModel.pointCloudOptions.maxPoints.formatted())
-            Slider(value: .init(get: {Float(previewModel.pointCloudOptions.maxPoints)}, set: {previewModel.pointCloudOptions.maxPoints = Int($0)}), in: Float(1)...Float(100_000))
-            Toggle("Random Sample", isOn: $previewModel.pointCloudOptions.randomSample)
-            LabeledContent("Circle Radius", value: previewModel.pointCloudOptions.circleRadius.formatted())
-            Slider(value: $previewModel.pointCloudOptions.circleRadius, in: Float(0.01)...Float(10))
-            Toggle("Scale & Rotation", isOn: $previewModel.pointCloudOptions.isScaleAndRotationEnabled)
-        }
     }
 
     @ViewBuilder func files() -> some View {
@@ -214,43 +174,35 @@ struct ContentView: View {
         var body: some View {
             Toggle("Camera Params", isOn: $showsParameters).padding(.horizontal).fixedSize()
             ScrollView(.horizontal) {
-                HStack(alignment: .top) {
-                    let t: (_ i: Int, _ texture: LowLevelTexture?) -> some View = { i, texture in
-                        VStack(alignment: .leading) {
-                            if let texture {
-                                RealityView { content in
-                                    let aspect = Float(texture.descriptor.width) / Float(texture.descriptor.height)
-                                    let width = textureHeight / aspect
-
-                                    let board = ModelEntity(mesh: .generatePlane(width: width, height: textureHeight))
-                                    content.add(board)
-                                    var m = try! await ShaderGraphMaterial.unlit(texture2DArray: TextureResource(from: texture))
-                                    m.readsDepth = false
-                                    m.writesDepth = false
-                                    board.model!.materials = [m]
+                HStack(alignment: .center) {
+                    HStack(alignment: .top) {
+                        ForEach(previewModel.renderTargets.enumerated(), id: \.offset) { i, rt in
+                            VStack(alignment: .leading, spacing: 4) {
+                                CameraPicker(rt: rt)
+                                ProjectionControl(rt: rt)
+                                RendererPicker(rt: rt)
+                                if let texture = rt.texture {
+                                    LabeledContent("Texture", value: "\(texture.descriptor.width)×\(texture.descriptor.height)")
+                                    TexturePreview(texture: texture, textureHeight: textureHeight)
+                                        .realityViewLayoutBehavior(.fixedSize)
+                                        //.border(.cyan)
+                                }
+                                if showsParameters {
+                                    TransformMatrixField3D(transform: previewModel.cameraTransformBinding(at: i))
+                                    PerspectiveCameraParametersView(value: previewModel.cameraPerspectiveCameraComponentBinding(at: i))
                                 }
                             }
-                            if showsParameters {
-                                TransformMatrixField3D(transform: previewModel.cameraTransformBinding(at: i))
-                                PerspectiveCameraParametersView(value: previewModel.cameraPerspectiveCameraComponentBinding(at: i))
-                            }
+                            .font(.body.scaled(by: 0.75))
                         }
-                        .font(.body.scaled(by: 0.75))
-                        .overlay(alignment: .topLeading) {
-                            Text("Camera \(i)").font(.caption).padding(2)
-                        }
+                        .controlSize(.mini)
+                        .padding(2)
+                        .border(.gray, width: 1)
+                        .padding(.bottom, 8)
                     }
-                    ForEach(previewModel.compatible3DGSTextures.enumerated(), id: \.offset, content: t)
-                        .realityViewLayoutBehavior(.fixedSize)
-                    ForEach(previewModel.pointCloudTextures.enumerated(), id: \.offset, content: t)
-                        .realityViewLayoutBehavior(.fixedSize)
-                    // .border(.gray)
-                    GroupBox {
-                        Button("Add Camera", systemImage: "plus") {
-                            previewModel.addCamera(transform: .init(translation: [0, 0, 5]))
-                        }
+
+                    Button("Add Render Target") {
+                        previewModel.addRenderTarget(camera: nil, renderer: nil)
                     }
-                    .frame(minHeight: 128)
                 }
                 .padding(.horizontal)
                 .padding(.bottom)
