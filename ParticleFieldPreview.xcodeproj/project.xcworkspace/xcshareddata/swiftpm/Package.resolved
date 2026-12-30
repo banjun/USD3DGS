@@ -1,5 +1,5 @@
 {
-  "originHash" : "125d0c6e20e05af89f3bcd14cc0914c5fa501b55b91fba165f191144b816a30f",
+  "originHash" : "41931854e5f090f2711ecd198e83b879c208f684900abe74335ea882c1480a47",
   "pins" : [
     {
       "identity" : "metalcompilerplugin",
@@ -16,7 +16,7 @@
       "location" : "https://github.com/banjun/MetalRenderTarget",
       "state" : {
         "branch" : "separate-rendering-system",
-        "revision" : "35a0bfa73bc3fef1f07b51c88c4a4d050c87214e"
+        "revision" : "edd8afd8e90946b1334900ff2045bb0f6bd75b3a"
       }
     }
   ],

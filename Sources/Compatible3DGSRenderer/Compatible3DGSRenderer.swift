@@ -240,16 +240,20 @@ import USD3DGS
         let renderingOptions = _renderingOptions.withLock {$0}.rawValue
 
         // MARK: - startUpdate
+        let signpostUpdate = signposter.beginInterval("updateRealityKitContext")
         let realitykitContext = realitykitContext ?? DispatchQueue.main.sync {
             // do any MainActor isolated tasks
             updateRealityKitContext(scene: realityKitScene)
         }
+        signposter.endInterval("updateRealityKitContext", signpostUpdate)
         // MARK: - endUpdate
         // MARK: - startSubmission
+        let signpostSubmission = signposter.beginInterval("startSubmission/completed")
         let device = commandQueue.device
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
         defer {commandBuffer.commit()}
         commandBuffer.addCompletedHandler { commandBuffer in
+            signposter.endInterval("startSubmission/completed", signpostSubmission)
             let start = commandBuffer.gpuStartTime
             let end = commandBuffer.gpuEndTime
             self._metrics.withLock {
@@ -270,12 +274,17 @@ import USD3DGS
         )
 
         for (target, camera) in realitykitContext.textureAndCameras {
-            let cachedTexture = threadLocalCache.textureValues[ObjectIdentifier(target.texture)]
-            let texture: any MTLTexture
-            if let cachedTexture { texture = cachedTexture } else {
-                threadLocalCache.textureValues[ObjectIdentifier(target.texture)] = DispatchQueue.main.sync {target.texture.read()}
-                texture = threadLocalCache.textureValues[ObjectIdentifier(target.texture)]!
-            }
+            // possibly performant way:
+//            let cachedTexture = threadLocalCache.textureValues[ObjectIdentifier(target.texture)]
+//            let texture: any MTLTexture
+//            if let cachedTexture { texture = cachedTexture } else {
+//                threadLocalCache.textureValues[ObjectIdentifier(target.texture)] = DispatchQueue.main.sync {target.texture.read()}
+//                texture = threadLocalCache.textureValues[ObjectIdentifier(target.texture)]!
+//            }
+            // stable way:
+            nonisolated(unsafe) let b = commandBuffer
+            let texture = DispatchQueue.main.sync {target.texture.replace(using: b)}
+
             let views = camera.views
             let viewCount = views.count
             guard viewCount >= 1 else { continue }

@@ -14,12 +14,6 @@
     {
       "kind": "local",
       "path": "../USD3DGS",
-    }, {
-      "kind": "remote",
-      "repository": "https://github.com/banjun/MetalRenderTarget",
-      "version": {
-        "branch": "separate-rendering-system",
-      },
     },
   ],
   "files": [
@@ -69,10 +63,6 @@
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "product-name": "USD3DGS",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
-          "package": "MetalRenderTarget",
-          "product-name": "MetalRenderTarget",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "USD3DGS",

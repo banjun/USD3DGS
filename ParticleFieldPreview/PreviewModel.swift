@@ -260,6 +260,10 @@ import MetalRenderTarget
                 }()
                 root.addChild(e)
 
+                // placing the billboard to the entity center much reduces unstability on moving device anchor cameras
+                // here we place to the last entity
+                e.addChild(rendererTextureBoardContainer)
+
                 do {
                     let c = try await Task.detached {
                         try await CompatibleGaussianSplatResourceComponent(splatPrim: splatPrim)
@@ -374,7 +378,7 @@ import MetalRenderTarget
     }
 
     func addRenderTarget(camera: Entity?, renderer: RenderTargetComponent.AnyRenderer?) {
-        let textureSize: SIMD2<Int> = [1024, 1024]
+        let textureSize = SIMD2<Int>(1024, 1024)// &* 4
         let rtc = try! RenderTargetComponent(textureSize: textureSize, camera: camera, renderer: renderer)
         renderTargetEntities.append(Entity(components: [rtc]))
     }
