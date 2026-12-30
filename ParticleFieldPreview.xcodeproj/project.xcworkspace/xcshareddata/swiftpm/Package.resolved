@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/banjun/MetalRenderTarget",
       "state" : {
-        "branch" : "separate-rendering-system",
-        "revision" : "edd8afd8e90946b1334900ff2045bb0f6bd75b3a"
+        "branch" : "main",
+        "revision" : "2dec5094aa76972517ab6c6af79af83f031ccf5d"
       }
     }
   ],

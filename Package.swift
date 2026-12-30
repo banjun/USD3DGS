@@ -13,7 +13,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/schwa/MetalCompilerPlugin", .upToNextMajor(from: "0.1.5")),
-        .package(url: "https://github.com/banjun/MetalRenderTarget", branch: "separate-rendering-system"),
+        .package(url: "https://github.com/banjun/MetalRenderTarget", branch: "main"),
     ],
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
